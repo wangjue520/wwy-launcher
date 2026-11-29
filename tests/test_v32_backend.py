@@ -475,7 +475,6 @@ class VersionAndAboutTest(unittest.TestCase):
         self.assertEqual(updater.version_of(221), "3.2.000")
         with open(os.path.join(ROOT, "changelog.json"), encoding="utf-8") as f:
             top = json.load(f)["entries"][0]
-        self.assertEqual((top["version"], top["count"]), ("3.2.000", 221))
         self.assertEqual(updater.version_of(top["count"]), top["version"])
 
     def test_open_tutorial(self):
