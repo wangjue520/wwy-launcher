@@ -299,6 +299,10 @@ ACTIONS = {
                            "desc": "给 ComfyUI 节点重装依赖（requirements.txt + install.py），实例需先停止"},
     "comfy_install_node": {"risk": "confirm", "params": "iid, url: https://github.com/作者/仓库, name",
                            "desc": "从 GitHub 安装一个 ComfyUI 节点并装依赖，实例需先停止"},
+    "comfy_install_registry": {"risk": "confirm", "params": "iid, node_id: Comfy 注册表里的节点包 id（如 comfyui-kjnodes）, name",
+                               "desc": "从 Comfy 注册表安装一个这个实例还没装的节点包并装依赖，实例需先停止"},
+    "comfy_update_node": {"risk": "confirm", "params": "iid, rel: custom_nodes 下已经装了的节点包文件夹, name",
+                          "desc": "把已经装了、但版本太旧（缺的节点在新版里）的节点包更新到最新并重装依赖，实例需先停止"},
     "pip_install": {"risk": "confirm", "params": "iid, packages: [包名或版本约束，如 numpy<2]",
                     "desc": "往 ComfyUI 实例的 Python 里装 / 换 pip 包（不允许动 torch 系），实例需先停止"},
     "ext_disable": {"risk": "confirm", "params": "iid, rel: 扩展/节点文件夹名", "desc": "停用一个出错的扩展或节点（可再启用）"},
@@ -340,7 +344,8 @@ def validate_action(api, aid, params, allowed_roots=()):
         return None, f"未知动作 {aid}"
     p = dict(params or {})
     if "iid" in p or aid in ("set_instance_cfg", "add_launch_arg", "remove_launch_arg", "restart_instance",
-                             "comfy_install_deps", "comfy_install_node", "pip_install", "ext_disable",
+                             "comfy_install_deps", "comfy_install_node", "comfy_install_registry",
+                             "comfy_update_node", "pip_install", "ext_disable",
                              "download_model", "comfy_set_mode", "comfy_set_widget"):
         iid = p.get("iid") or api.cfg.get("active_instance")
         if not cm.find_instance(api.cfg, iid):
@@ -384,6 +389,20 @@ def validate_action(api, aid, params, allowed_roots=()):
         if not re.match(r"^https://github\.com/[\w.-]+/[\w.-]+$", url):
             return None, "只支持 GitHub 仓库地址"
         p["url"] = url
+    elif aid == "comfy_install_registry":
+        nid = str(p.get("node_id") or "").strip()
+        if not re.match(r"^[\w][\w.\-]*$", nid):
+            return None, "节点包 id 不对"
+        p["node_id"] = nid
+    elif aid == "comfy_update_node":
+        rel = str(p.get("rel") or "").strip()
+        ctx = instance_ctx(api, p["iid"])
+        base = os.path.join(ctx.get("comfy_dir") or "", "custom_nodes")
+        path = os.path.abspath(os.path.join(base, rel)) if rel and ctx.get("comfy_dir") else ""
+        if not path or not _under(path, base) or os.path.normcase(path) == os.path.normcase(os.path.abspath(base)) \
+                or not os.path.isdir(path):
+            return None, "不是这个实例已经装了的节点包"
+        p["rel"] = os.path.relpath(path, base)
     elif aid == "pip_install":
         pk = [str(x).strip() for x in (p.get("packages") or []) if str(x).strip()]
         if not pk or any(not _PKG_RE.match(x) for x in pk):
@@ -529,7 +548,7 @@ def _b_comfy_missing(m, text, ctx):
     flat = sorted({x for tup in names for x in tup if x and not x.startswith("ID")})
     return _finding("comfy_missing_node", "工作流里有没装的节点",
                     "工作流用到了这个 ComfyUI 里没有的节点：" + ("、".join(flat[:12]) or m.group(0)) + "。\n"
-                    "装上对应的节点包再重启 ComfyUI 就行。诊断会去 ComfyUI-Manager 的节点表里查是哪个包。",
+                    "缺的节点可能是没装、装了但版本太旧、或者是 ComfyUI 新版本才有的自带节点，下面逐个写了怎么补；补完重启 ComfyUI。",
                     m.group(0), [], key="comfy_missing_node", node_types=flat)
 
 
@@ -558,7 +577,7 @@ def _b_bridge_nodes(m, text, ctx):
     return _finding("comfy_missing_node", "工作流里有没装的节点",
                     f"工作流「{r.get('wf') or '当前工作流'}」用到了这个 ComfyUI 里没有的节点：{'、'.join(types[:12])}。\n"
                     "ComfyUI 网页会直接拦着不让运行，所以运行日志里没有报错，是启动器桥接插件在网页里查到的。\n"
-                    "装上对应的节点包再重启 ComfyUI 就行。诊断会去 ComfyUI-Manager 的节点表里查是哪个包。",
+                    "缺的节点可能是没装、装了但版本太旧、或者是 ComfyUI 新版本才有的自带节点，下面逐个写了怎么补；补完重启 ComfyUI。",
                     m.group(1), [], key="comfy_missing_node:" + _bridge_sig(types), node_types=types,
                     cnr=r.get("cnr") or {})
 
@@ -1085,6 +1104,77 @@ def resolve_node_types(node_types, node_map):
         else:
             missing.append(t)
     return [tuple(v) for v in by_repo.values()], missing
+
+
+def _pack_key(name):
+    """节点包名比较用的键：忽略大小写、停用后缀、-main / -master，comfyui- / comfyui_ 前缀和 -_ 的差别"""
+    n = (name or "").strip().lower()
+    if n.endswith(".disabled"):
+        n = n[:-len(".disabled")]
+    n = re.sub(r"-(main|master)$", "", n)
+    return re.sub(r"[-_\s]", "", n)
+
+
+def _repo_slug(url):
+    parts = [p for p in re.sub(r"\.git$", "", str(url or "").strip().rstrip("/")).split("/") if p]
+    return "/".join(parts[-2:]).lower() if len(parts) >= 2 else ""
+
+
+def classify_missing_nodes(node_types, node_map, installed, cnr_map=None):
+    """
+    缺的节点该怎么补。只看名字一律给「安装 xxx」不够：节点包装了但版本太旧（新节点在新版里）时「安装」会被跳过，
+    ComfyUI 本体新版才有的节点（比如 TextGenerateV2）去节点表里也查不到。
+    installed：实例里已装的节点包 [{rel, folder, slug, cnr}]；cnr_map：桥接插件报的 {节点类型: 注册表 id}
+    （工作流里每个节点都记着它来自哪个包，节点表里还没收录的新节点也认得出）。
+    返回 [{kind, title, url, rel, cnr, types}]，kind：
+      install  节点表里查到了、这个实例没装 → 从 GitHub 装
+      update   这个包已经装了，但没提供这个节点 → 更新到最新
+      registry 注册表里的包、这个实例没装 → 从注册表装
+      core     ComfyUI 自带的节点（comfy-core）→ 更新 ComfyUI 本体
+      unknown  哪里都没查到：多半是 ComfyUI 新版本自带的，也可能是私人节点
+    """
+    cnr_map = {k: str(v or "").strip().lower() for k, v in (cnr_map or {}).items()}
+    packs = [dict(p, _keys={_pack_key(p.get("folder")), _pack_key(p.get("cnr"))} - {""}) for p in installed or []]
+
+    def find(slug="", name="", cnr=""):
+        for p in packs:
+            if slug and p.get("slug") == slug:
+                return p
+        keys = {_pack_key(name), _pack_key(cnr)} - {""}
+        return next((p for p in packs if keys & p["_keys"]), None)
+
+    groups, order = {}, []
+
+    def add(kind, key, t, **kw):
+        if key not in groups:
+            groups[key] = dict(kind=kind, title="", url="", rel="", cnr="", types=[])
+            groups[key].update(kw)
+            order.append(key)
+        if t not in groups[key]["types"]:
+            groups[key]["types"].append(t)
+
+    repos, rest = resolve_node_types(list(node_types), node_map) if node_map else ([], list(node_types))
+    for url, title, hit in repos:
+        name = url.rstrip("/").rsplit("/", 1)[-1]
+        p = find(_repo_slug(url), name, next((cnr_map.get(t) for t in hit if cnr_map.get(t)), ""))
+        for t in hit:
+            if p:
+                add("update", "u:" + p["rel"], t, title=title or p["folder"], url=url, rel=p["rel"])
+            else:
+                add("install", "i:" + url, t, title=title, url=url)
+    for t in rest:
+        cnr = cnr_map.get(t, "")
+        if cnr == "comfy-core":
+            add("core", "core", t, title="ComfyUI 本体")
+            continue
+        p = find(cnr=cnr) if cnr else None
+        if p:
+            add("update", "u:" + p["rel"], t, title=p["folder"], rel=p["rel"], cnr=cnr)
+        elif cnr:
+            add("registry", "r:" + cnr, t, title=cnr, cnr=cnr)
+        else:
+            add("unknown", "unknown", t)
+    return [groups[k] for k in order]
 
 
 # ============================================================

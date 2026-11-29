@@ -9265,6 +9265,28 @@ def _send_bases(self, iid, default_port):
     return [u.rstrip("/") for u in dict.fromkeys(out)]
 
 
+def _send_missing_nodes(self, iid, ack):
+    """
+    网页载入后回报的缺失节点（桥接插件查的，网页认不出的类型；静音 / 绕过的只给个数）→ 每种怎么补的说明。
+    多见于原工作流用了这个 ComfyUI 没装的节点、节点包版本太旧、或者是 ComfyUI 新版本才有的自带节点。
+    """
+    nodes = [x for x in ack.get("missing_nodes") or [] if isinstance(x, dict) and x.get("type")]
+    out = {"missing_nodes": [], "muted_missing": int(ack.get("muted_missing") or 0)}
+    if not nodes:
+        return out
+    types = list(dict.fromkeys(str(x["type"]) for x in nodes))
+    cnr = {str(x["type"]): x.get("cnr_id") or "" for x in nodes}
+    try:
+        comfy_dir = dg.instance_ctx(self, iid).get("comfy_dir")
+        groups, _got = _missing_node_groups(self, iid, comfy_dir, types, cnr)
+        out["missing_nodes"] = missing_node_lines(groups)
+    except Exception as e:
+        print(f"[发送] 缺失节点分类失败：{e}", flush=True)
+        out["missing_nodes"] = ["· " + "、".join(types)]
+    _send_log(self, f"→ 工作流里有 {len(types)} 种节点这个 ComfyUI 没有：{'、'.join(types[:8])}", failed=True)
+    return out
+
+
 def _api_send_targets(self, kind):
     return {"ok": True, "targets": _send_targets(self, "comfy" if kind == "comfy" else "webui")}
 
@@ -9352,7 +9374,7 @@ def _api_send_to(self, kind, src=None, iid=None, tab="txt2img"):
             last = f"{label} 没收下：{reply.get('error') or '未知原因'}"
             break
         base_note = {"notes": conv.get("notes") or [], "missing": conv.get("missing") or [],
-                     "mode": conv.get("mode"), "instance": t["name"]}
+                     "mode": conv.get("mode"), "instance": t["name"], "iid": t["id"]}
         if reply.get("queued") or not reply.get("clients"):
             self.open_url(base)
             _send_log(self, f"→ {t['name']}：网页没开，已打开浏览器，网页加载完自动载入（{title}）")
@@ -9364,6 +9386,8 @@ def _api_send_to(self, kind, src=None, iid=None, tab="txt2img"):
             return {"ok": False, "error": f"{wait_text} 网页里没套上：{ack.get('text') or '未知原因'}", **base_note}
         text = (ack or {}).get("text") or f"已发送到 {label}，切到浏览器查看（网页没反应的话刷新一下网页再发）"
         _send_log(self, f"→ {t['name']}：{text}（{title}）")
+        if kind == "comfy" and ack:
+            base_note.update(_send_missing_nodes(self, t["id"], ack))
         return {"ok": True, "text": text, **base_note}
     _send_log(self, f"→ {t['name']} 失败：{last}", failed=True)
     return {"ok": False, "error": last}
@@ -9765,18 +9789,72 @@ def _diag_enrich(self, findings, ctx):
         if f["rule"] != "comfy_missing_node" or not ctx.get("comfy_dir"):
             continue
         types = f["facts"].get("node_types") or []
-        nm = dg.load_node_map(ctx["comfy_dir"], fetch=lambda u: _diag_fetch_json(self, u)) if types else {}
-        if not nm:
-            f["text"] += "\n没拿到节点表。可以在 ComfyUI 网页里打开 Manager，用「安装缺失节点」。"
+        if not types:
             continue
-        repos, missing = dg.resolve_node_types(types, nm)
-        for url, title, _hit in repos[:6]:
-            f["actions"].append(dg.action("comfy_install_node", f"安装 {title}", iid=ctx["iid"], url=url,
-                                          name=title))
-        if repos:
-            f["text"] += "\n需要装的节点包：\n" + "\n".join(f"· {t}（{'、'.join(h[:5])}）" for _u, t, h in repos)
-        if missing:
-            f["text"] += "\n节点表里没查到：" + "、".join(missing) + "（可能是很新的或私人节点，去工作流的发布页找）"
+        groups, got_map = _missing_node_groups(self, ctx["iid"], ctx["comfy_dir"], types, f["facts"].get("cnr"))
+        if not got_map:
+            f["text"] += "\n没拿到 ComfyUI-Manager 的节点表，下面只按工作流里记的节点包判断。"
+        f["text"] += "\n" + "\n".join(missing_node_lines(groups))
+        f["actions"] += missing_node_actions(groups, ctx["iid"])[:8]
+
+
+def _comfy_installed_packs(self, iid):
+    """实例里已装的节点包 [{rel, folder, slug, cnr}]（判断缺的节点是「没装」还是「装了但太旧」）"""
+    try:
+        _cfg, info, _comfy_dir = _ext_target(self, iid)
+    except Exception:
+        return []
+    out = []
+    for r in vm.scan_repos(info.get("target_dir")):
+        if r["disabled"]:
+            continue
+        c = None if r["is_git"] else plreg.read_cnr(r["path"])
+        out.append({"rel": r["rel"], "folder": r["folder"], "slug": r["slug"], "cnr": (c or {}).get("id") or ""})
+    return out
+
+
+def _missing_node_groups(self, iid, comfy_dir, types, cnr_map=None):
+    """缺的节点按「怎么补」分组（见 dg.classify_missing_nodes）。返回 (分组, 有没有拿到节点表)"""
+    nm = dg.load_node_map(comfy_dir, fetch=lambda u: _diag_fetch_json(self, u)) if comfy_dir else {}
+    return dg.classify_missing_nodes(types, nm, _comfy_installed_packs(self, iid), cnr_map or {}), bool(nm)
+
+
+def missing_node_lines(groups):
+    """每组一句人话"""
+    out = []
+    for g in groups:
+        ts = "、".join(g["types"][:6]) + ("…" if len(g["types"]) > 6 else "")
+        k = g["kind"]
+        if k == "install":
+            out.append(f"· {ts}：在节点包「{g['title']}」里，这个 ComfyUI 还没装")
+        elif k == "registry":
+            out.append(f"· {ts}：在节点包「{g['cnr']}」里（Comfy 注册表），这个 ComfyUI 还没装")
+        elif k == "update":
+            out.append(f"· {ts}：节点包「{g['title']}」已经装了，但这个版本里没有它——多半是版本太旧，"
+                       "更新到最新就有（也可能是这个包加载失败了，看日志里有没有「节点加载失败」）")
+        elif k == "core":
+            out.append(f"· {ts}：ComfyUI 自带的节点，这个 ComfyUI 版本还没有，要把 ComfyUI 本体更新到最新"
+                       "（「环境部署 → 版本管理」）")
+        else:
+            out.append(f"· {ts}：哪个节点包里都没查到。多半是 ComfyUI 新版本自带的节点，先把 ComfyUI 本体更新到最新"
+                       "（「环境部署 → 版本管理」）；更新后还缺，就是没公开的私人节点，去工作流的发布页找")
+    return out
+
+
+def missing_node_actions(groups, iid):
+    acts, core = [], False
+    for g in groups:
+        if g["kind"] == "install":
+            acts.append(dg.action("comfy_install_node", f"安装 {g['title']}", iid=iid, url=g["url"], name=g["title"]))
+        elif g["kind"] == "registry":
+            acts.append(dg.action("comfy_install_registry", f"安装 {g['cnr']}", iid=iid, node_id=g["cnr"],
+                                  name=g["cnr"]))
+        elif g["kind"] == "update":
+            acts.append(dg.action("comfy_update_node", f"更新 {g['title']}", iid=iid, rel=g["rel"], name=g["title"]))
+        elif not core:
+            core = True
+            acts.append(dg.action("open_page", "去版本管理更新 ComfyUI", page="versions"))
+    return acts
 
 
 def _diag_model_dir(self, ctx, m):
@@ -10085,6 +10163,17 @@ def _diag_exec(self, aid, p):
         if not r.get("ok"):
             return r
         return {"ok": True, "text": "已开始安装，进度看「一键启动」页的运行日志；装完重启 ComfyUI", "page": "launch"}
+    if aid == "comfy_install_registry":
+        r = _api_ext_install_registry(self, p["node_id"], p["iid"], name=p.get("name"))
+        if not r.get("ok"):
+            return r
+        return {"ok": True, "text": "已开始安装，进度看「一键启动」页的运行日志；装完重启 ComfyUI", "page": "launch"}
+    if aid == "comfy_update_node":
+        r = _api_ext_switch(self, [p["rel"]], None, p["iid"])
+        if not r.get("ok"):
+            return r
+        return {"ok": True, "text": f"已开始更新「{p.get('name') or p['rel']}」，进度看「一键启动」页的运行日志；"
+                                    "更新完重启 ComfyUI", "page": "launch"}
     if aid == "ext_disable":
         r = _api_ext_toggle(self, p["rel"], False, p["iid"])
         if not r.get("ok"):
@@ -10441,7 +10530,8 @@ def _api_diag_fix(self, aid, params=None):
 # 停用插件是「修不好时的退路」，跟重装依赖是二选一，不能一起做（用户装它就是要用）：留给用户自己点
 _FIXALL_SKIP = {"restart_instance", "ai_ask", "reveal_path", "trash_file", "open_page", "open_url",
                 "civitai_redownload", "ext_disable"}
-_FIXALL_OFFLINE = {"comfy_install_node", "comfy_install_deps", "pip_install", "ext_disable"}   # 要先停实例
+_FIXALL_OFFLINE = {"comfy_install_node", "comfy_install_registry", "comfy_update_node", "comfy_install_deps",
+                   "pip_install", "ext_disable"}   # 要先停实例
 
 
 def _fixall_sig(a):
@@ -10595,8 +10685,17 @@ def _diag_fixall_run(self, job, target, note):
                    out if not out.get("ok") else {"ok": True, "text": "已开始安装，进度看运行日志"})
             if out.get("ok") and not _fixall_wait_ext(self, cancel):
                 return done(False, "已停止" + restore())
+        # 装了但太旧的节点包：合成一个更新任务（同上，插件任务同一时间只能有一个）
+        ups = [a for a in offline if a["aid"] == "comfy_update_node"]
+        if ups and _fixall_wait_ext(self, cancel):
+            names = "、".join(a["params"].get("name") or a["params"]["rel"] for a in ups)
+            step(f"更新 {len(ups)} 个版本太旧的节点包：{names}", "round")
+            out = _api_ext_switch(self, [a["params"]["rel"] for a in ups], None, iid)
+            result("更新节点包：" + names, out if not out.get("ok") else {"ok": True, "text": "已开始更新，进度看运行日志"})
+            if out.get("ok") and not _fixall_wait_ext(self, cancel):
+                return done(False, "已停止" + restore())
         for a in offline:
-            if a in nodes:
+            if a in nodes or a in ups:
                 continue
             if cancel.is_set() or not _fixall_wait_ext(self, cancel):
                 return done(False, "已停止" + restore())

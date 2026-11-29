@@ -139,6 +139,19 @@ api.addEventListener("wwy_bridge_command", (e) => {
     if (res.ok) report([]);
 });
 
+// 刚载入的工作流里，这个 ComfyUI 没有的节点（网页认不出的类型）。静音 / 绕过的不运行，单独数
+function missingNow() {
+    const registered = globalThis.LiteGraph?.registered_node_types || {};
+    const nodes = new Map();
+    let muted = 0;
+    for (const node of graphNodes(app.rootGraph || app.graph)) {
+        if (!node?.type || node.type in registered) continue;
+        if (SKIP_MODES.has(node.mode)) { muted++; continue; }
+        if (!nodes.has(node.type)) nodes.set(node.type, { type: node.type, cnr_id: node.properties?.cnr_id || "" });
+    }
+    return { missing_nodes: [...nodes.values()], muted_missing: muted };
+}
+
 // ---- 启动器「发送到 ComfyUI」：新开一个工作流标签页载入，不动用户当前打开的工作流 ----
 async function loadItem(item) {
     const name = String(item.name || "WWY启动器").replace(/[\\/:*?"<>|]/g, "_");
@@ -150,7 +163,11 @@ async function loadItem(item) {
     } else {
         throw new Error("没有收到工作流");
     }
-    return { ok: true, text: `已在 ComfyUI 新开工作流「${name}」` };
+    // 有的插件（rgthree）包了 loadApiJson 却没等它做完：稍等一下再查，免得查到的是上一个工作流
+    await new Promise((r) => setTimeout(r, 300));
+    let miss = { missing_nodes: [], muted_missing: 0 };
+    try { miss = missingNow(); } catch (e) { /* 查不了也照样算载入成功 */ }
+    return { ok: true, text: `已在 ComfyUI 新开工作流「${name}」`, ...miss };
 }
 
 async function handleLoad(item) {

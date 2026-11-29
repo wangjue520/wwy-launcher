@@ -50,19 +50,31 @@
     return v && v !== "cancel" ? v : null;
   }
 
-  function showNotes(kind, r) {
+  async function showNotes(kind, r) {
     const notes = r.notes || [];
     const missing = r.missing || [];
-    if (!notes.length && !missing.length) return;
-    const li = (arr) => arr.map((x) => `<li>${App.esc(x)}</li>`).join("");
+    // 网页载入后桥接插件查出的缺失节点（已按「没装 / 装了但太旧 / ComfyUI 本体太旧」写成一句一句）
+    const nodes = kind === "comfy" ? (r.missing_nodes || []) : [];
+    if (!notes.length && !missing.length && !nodes.length) return;
+    const li = (arr) => arr.map((x) => `<li>${App.esc(String(x).replace(/^·\s*/, ""))}</li>`).join("");
     let html = `<div style="margin-bottom:6px">${App.esc(r.text || "已发送")}</div>`;
+    if (nodes.length) {
+      html += `<div class="dim" style="margin:8px 0 4px">工作流里有这个 ComfyUI 没有的节点，现在运行会被网页拦下：</div>` +
+        `<ul class="send-notes">${li(nodes)}</ul>` +
+        `<div class="dim">点「打开诊断」可以一键安装 / 更新（会先停止 ComfyUI，装完自动启动）。` +
+        (r.muted_missing ? `另外还有 ${r.muted_missing} 个静音 / 绕过的节点也没装，它们不运行，不影响出图。` : "") + `</div>`;
+    }
     if (notes.length) html += `<div class="dim" style="margin:8px 0 4px">转换时有几处需要留意：</div><ul class="send-notes">${li(notes)}</ul>`;
     if (missing.length && kind === "comfy") {
       html += `<div class="dim" style="margin:8px 0 4px">ComfyUI 里没找到这些模型（节点里先填了原名）：</div><ul class="send-notes">${li(missing)}</ul>` +
         `<div class="dim">可以在本页「检测缺失模型」一键下载，或用启动器的「诊断」处理；下好后在 ComfyUI 里按 R 刷新。</div>`;
     }
     if (kind === "comfy" && r.mode === "built") html += `<div class="dim" style="margin-top:8px">这些说明也写在了工作流左边的「转换说明」节点里。</div>`;
-    App.modal(`已发送到 ${LABEL[kind]}`, html, [{ id: "ok", label: "知道了", kind: "primary" }]);
+    const btns = nodes.length && App.diagnose
+      ? [{ id: "diag", label: "打开诊断", kind: "primary" }, { id: "ok", label: "知道了" }]
+      : [{ id: "ok", label: "知道了", kind: "primary" }];
+    const v = await App.modal(`已发送到 ${LABEL[kind]}`, html, btns);
+    if (v === "diag") App.diagnose.open(r.iid ? { type: "inst", iid: r.iid } : null);
   }
 
   App.sendTo = async function (kind, src, btn, iid) {
