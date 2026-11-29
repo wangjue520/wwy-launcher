@@ -1152,15 +1152,15 @@ class LauncherApi:
 
     def open_tutorial(self):
         """启动器设置 →「关于 · 交流」：用系统默认程序打开随启动器附带的图文教程 PDF"""
-        d = os.path.join(APP_DIR, "教程Tutorial")
-        pdfs = sorted(f for f in os.listdir(d) if f.lower().endswith(".pdf")) if os.path.isdir(d) else []
-        if not pdfs:
+        # 目录里还可能留着旧版 Anima 教程；按文件名排序取第一份会误开旧文件。
+        path = os.path.join(APP_DIR, "教程Tutorial", "WWY启动器图文教程.pdf")
+        if not os.path.isfile(path):
             return {"ok": False, "error": "启动器文件夹里没有找到教程 PDF（教程Tutorial 文件夹），可以去 GitHub 仓库主页下载"}
         try:
             if os.name == "nt":
-                os.startfile(os.path.join(d, pdfs[0]))  # noqa: S606 - 打开启动器自带的教程
+                os.startfile(path)  # noqa: S606 - 打开启动器自带的教程
             else:
-                subprocess.Popen(["xdg-open", os.path.join(d, pdfs[0])])
+                subprocess.Popen(["xdg-open", path])
         except OSError as e:
             return {"ok": False, "error": f"打开失败：{e}（可以在启动器文件夹的 教程Tutorial 里手动打开）"}
         return {"ok": True}

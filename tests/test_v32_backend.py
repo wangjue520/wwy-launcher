@@ -484,7 +484,9 @@ class VersionAndAboutTest(unittest.TestCase):
         with mock.patch.object(wa.os, "startfile", opened.append, create=True):
             r = wa.LauncherApi.open_tutorial(api)
         self.assertTrue(r["ok"], r)
-        self.assertTrue(opened[0].lower().endswith(".pdf") and os.path.isfile(opened[0]))
+        self.assertEqual(len(opened), 1)
+        self.assertEqual(os.path.basename(opened[0]), "WWY启动器图文教程.pdf")
+        self.assertTrue(os.path.isfile(opened[0]))
 
 
 if __name__ == "__main__":
