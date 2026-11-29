@@ -281,6 +281,65 @@ class ValidateTest(_Base):
         self.assertTrue(v("trash_file", {"path": outside}, [self.neo]))
         self.assertTrue(v("trash_file", {"path": os.path.join(self.neo, "webui.bat")}, [self.neo]))
         self.assertTrue(v("no_such", {}))
+        # 更新已装的节点包：只能是这个实例 custom_nodes 下真有的文件夹
+        self.assertIsNone(v("comfy_update_node", {"iid": "cf", "rel": "ComfyUI-Foo"}))
+        self.assertTrue(v("comfy_update_node", {"iid": "cf", "rel": "..\\..\\x"}))
+        self.assertTrue(v("comfy_update_node", {"iid": "cf", "rel": "NotInstalled"}))
+        self.assertTrue(v("comfy_update_node", {"iid": "cf", "rel": ""}))
+        self.assertIsNone(v("comfy_install_registry", {"iid": "cf", "node_id": "comfyui-kjnodes"}))
+        self.assertTrue(v("comfy_install_registry", {"iid": "cf", "node_id": "a b; x"}))
+
+
+class MissingNodesTest(unittest.TestCase):
+    """缺的节点按「怎么补」分组：没装 → 装；装了但太旧 → 更新；ComfyUI 自带的新节点 → 更新 ComfyUI"""
+    NM = {
+        "https://github.com/kijai/ComfyUI-KJNodes": [["SetNode", "GetNode", "ImageResizeKJ"], {"title_aux": "KJNodes"}],
+        "https://github.com/ltdrdata/ComfyUI-Impact-Pack": [["FaceDetailer"], {"title_aux": "Impact Pack"}],
+    }
+    INSTALLED = [{"rel": "comfyui-kjnodes", "folder": "comfyui-kjnodes", "slug": "", "cnr": "comfyui-kjnodes"},
+                 {"rel": "rgthree-comfy", "folder": "rgthree-comfy", "slug": "rgthree/rgthree-comfy", "cnr": ""}]
+
+    def kinds(self, groups):
+        return {g["kind"]: g for g in groups}
+
+    def test_installed_but_old(self):
+        # 节点表里查得到（KJNodes 有 ImageResizeKJ），实例里装了注册表版 comfyui-kjnodes → 更新，不是「安装」
+        g = self.kinds(dg.classify_missing_nodes(["ImageResizeKJ"], self.NM, self.INSTALLED))
+        self.assertEqual(list(g), ["update"])
+        self.assertEqual(g["update"]["rel"], "comfyui-kjnodes")
+
+    def test_new_node_not_in_map_uses_cnr(self):
+        # 节点表还没收录的新节点：靠工作流里记的 cnr_id 认出是已装的 KJNodes → 更新
+        g = dg.classify_missing_nodes(["MossImagePromptBuilderKJ"], self.NM, self.INSTALLED,
+                                      {"MossImagePromptBuilderKJ": "comfyui-kjnodes"})
+        self.assertEqual([(x["kind"], x["rel"]) for x in g], [("update", "comfyui-kjnodes")])
+
+    def test_not_installed(self):
+        g = self.kinds(dg.classify_missing_nodes(["FaceDetailer", "FooNode"], self.NM, self.INSTALLED,
+                                                 {"FooNode": "comfyui-foo"}))
+        self.assertEqual(g["install"]["url"], "https://github.com/ltdrdata/ComfyUI-Impact-Pack")
+        self.assertEqual(g["registry"]["cnr"], "comfyui-foo")
+
+    def test_core_and_unknown(self):
+        g = self.kinds(dg.classify_missing_nodes(["TextGenerateV2", "SomethingNew"], self.NM, self.INSTALLED,
+                                                 {"SomethingNew": "comfy-core"}))
+        self.assertEqual(g["unknown"]["types"], ["TextGenerateV2"])
+        self.assertEqual(g["core"]["types"], ["SomethingNew"])
+
+    def test_no_node_map(self):
+        # 没拿到节点表也照样按 cnr 判断
+        g = dg.classify_missing_nodes(["X"], {}, self.INSTALLED, {"X": "ComfyUI-KJNodes"})
+        self.assertEqual(g[0]["kind"], "update")
+
+    def test_lines_and_actions(self):
+        groups = dg.classify_missing_nodes(["ImageResizeKJ", "FaceDetailer", "TextGenerateV2"], self.NM, self.INSTALLED)
+        lines = wa.missing_node_lines(groups)
+        self.assertEqual(len(lines), 3)
+        self.assertIn("版本太旧", lines[0])
+        acts = {a["aid"]: a for a in wa.missing_node_actions(groups, "cf")}
+        self.assertEqual(acts["comfy_update_node"]["params"]["rel"], "comfyui-kjnodes")
+        self.assertIn("comfy_install_node", acts)
+        self.assertEqual(acts["open_page"]["params"]["page"], "versions")
 
     def test_redact(self):
         home = os.path.expanduser("~")

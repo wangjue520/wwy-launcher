@@ -146,6 +146,8 @@ def store_ack(data):
     if old and old.get("ok"):
         return
     _acks[cid] = {k: data.get(k) for k in ("ok", "text", "prev")}
+    # 「发送到 ComfyUI」载入后网页查出的缺失节点（旧版网页脚本没有这两项）
+    _acks[cid].update({k: data[k] for k in ("missing_nodes", "muted_missing") if k in data})
     while len(_acks) > 200:
         _acks.pop(next(iter(_acks)))
 
