@@ -415,8 +415,12 @@ def precision_options_for(cfg):
 
 def decode_process_output(data):
     """
-    兼容别名：实现已收敛到 proc_stream.decode_output。保留本名是因为
-    diagnose_llm / lora_trainer / pack_manager 按这个名字引用。
+    兼容别名：实现见 proc_stream.decode_output。
+    既有调用方（P2 收敛子进程读取时一并迁到 proc_stream，届时删除本别名）：
+    diagnose_llm / lora_trainer / pack_manager / process_manager / vlm_caption_service /
+    vlm_venv_manager / webview_api。
+    新代码一律直接 import proc_stream，不要再引用本名——
+    tests/test_proc_stream.py 的守护测试会拦截白名单之外的新调用。
     """
     import proc_stream
     return proc_stream.decode_output(data)
