@@ -23,7 +23,7 @@ raw.githubusercontent.com，文件名清单与哈希基准走 release 附带的
 SHA256SUMS 直链（releases/download 不吃 API 限额）；Git 一侧因为
 sha256 只写在发布正文里必须走 API，限流时自动追加加速代理重试。
 """
-import hashlib
+import io_transfer
 import os
 import re
 import subprocess
@@ -270,14 +270,9 @@ def pick_git_asset_sha256(body, asset_name):
 
 
 def sha256_file(path, chunk_size=1024 * 1024):
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        while True:
-            chunk = f.read(chunk_size)
-            if not chunk:
-                break
-            h.update(chunk)
-    return h.hexdigest()
+    # 垫片：实现收敛至 io_transfer.stream_hash，
+    # 签名/返回值/异常（OSError 原样抛出）与收敛前一致。
+    return io_transfer.stream_hash(path, chunk=chunk_size)
 
 
 def verify_downloaded_file(path, expected_sha256, what="下载文件"):

@@ -15,7 +15,7 @@
 """
 import base64
 import fnmatch
-import hashlib
+import io_transfer
 import json
 import os
 import re
@@ -305,16 +305,13 @@ def list_repo_files(repo, order, log_cb=None, get=None):
 
 
 def sha256_file(path, cancel_flag=None):
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        while True:
-            if cancel_flag and cancel_flag():
-                raise CaptionError("下载已取消")
-            b = f.read(16 * 1024 * 1024)
-            if not b:
-                break
-            h.update(b)
-    return h.hexdigest()
+    # 垫片：实现收敛至 io_transfer.stream_hash。
+    # 契约保持：cancel_flag() 为真抛 CaptionError("下载已取消")——
+    # download_repo 的校验流程依赖这一点区分「取消」和「校验不符」。
+    digest = io_transfer.stream_hash(path, chunk=16 * 1024 * 1024, cancelled=cancel_flag)
+    if digest is None:
+        raise CaptionError("下载已取消")
+    return digest
 
 
 def _read_mark(d):
