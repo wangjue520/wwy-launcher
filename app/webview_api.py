@@ -38,6 +38,7 @@ from datetime import datetime
 
 import config_manager as cm
 import portable_env as pe
+import io_transfer as iot
 import civitai_downloader as cd
 import liblib_client as lc
 import safetensors_meta as sm
@@ -5029,22 +5030,19 @@ def _api_headers(api_key):
 
 
 def compute_sha256(path, progress_cb=None, cancel_flag=None):
-    import hashlib
-    sha = hashlib.sha256()
-    total = os.path.getsize(path)
-    done = 0
-    with open(path, "rb") as f:
-        while True:
-            if cancel_flag and cancel_flag():
-                raise InterruptedError("已取消")
-            chunk = f.read(1024 * 1024 * 4)
-            if not chunk:
-                break
-            sha.update(chunk)
-            done += len(chunk)
-            if progress_cb and total:
-                progress_cb(int(done / total * 100))
-    return sha.hexdigest()
+    # 垫片：实现收敛至 io_transfer.stream_hash。
+    # 契约保持：progress_cb 收 0~100 的整数百分比（total 为 0 不回调），
+    # cancel_flag() 为真抛 InterruptedError("已取消")——pack_manager 等
+    # 调用方依赖这两点。
+    def _pct(done, total):
+        if total:
+            progress_cb(int(done / total * 100))
+    digest = iot.stream_hash(path, chunk=1024 * 1024 * 4,
+                             progress=_pct if progress_cb else None,
+                             cancelled=cancel_flag)
+    if digest is None:
+        raise InterruptedError("已取消")
+    return digest
 
 
 def query_by_hash(digest, api_key, retry_on_429=True):

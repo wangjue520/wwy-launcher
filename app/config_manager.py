@@ -415,43 +415,15 @@ def precision_options_for(cfg):
 
 def decode_process_output(data):
     """
-    解码子进程（git / cmd.exe / webui.bat 等）输出的原始字节。
-
-    这些输出的编码并不统一：Git for Windows 的信息通常是 UTF-8，但
-    cmd.exe 自身、webui.bat 里 echo 出来的中文/日文提示、以及不少
-    Windows 原生工具走的是系统 ANSI 代码页——简体中文 Windows 是
-    GBK/CP936，日文 Windows 是 Shift-JIS/CP932。
-
-    之前统一按 "utf-8" + errors="replace" 硬解码：一旦字节其实是本地
-    代码页，非法序列会被替换成 U+FFFD 且不可逆——原始内容永久丢失，
-    界面上看到的就是一片乱码问号。
-
-    没有直接按 "utf-8 -> gbk -> cp932" 依次硬试：GBK 对双字节的校验很
-    宽松，很容易把本来是 CP932（日文）的字节"成功"解码成完全不相干的
-    错误文本而不报错，试的顺序反而会挑出错的那个——所以优先用运行本机
-    当前实际的 ANSI 代码页（locale.getpreferredencoding()，在目标 Windows
-    机器上会准确得到 cp936 或 cp932），只有连这个都失败时才依次尝试
-    utf-8/gbk/cp932，最后再退到 utf-8+replace 兜底。
+    兼容别名：实现见 proc_stream.decode_output。
+    既有调用方（P2 收敛子进程读取时一并迁到 proc_stream，届时删除本别名）：
+    diagnose_llm / lora_trainer / pack_manager / process_manager / vlm_caption_service /
+    vlm_venv_manager / webview_api。
+    新代码一律直接 import proc_stream，不要再引用本名——
+    tests/test_proc_stream.py 的守护测试会拦截白名单之外的新调用。
     """
-    if not data.isascii():
-        try:
-            return data.decode("utf-8")
-        except UnicodeDecodeError:
-            pass
-        try:
-            import locale
-            local_enc = locale.getpreferredencoding(False)
-            if local_enc and local_enc.lower() not in ("utf-8", "utf8", "ascii"):
-                return data.decode(local_enc)
-        except (UnicodeDecodeError, LookupError, ImportError):
-            pass
-        for enc in ("gbk", "cp932"):
-            try:
-                return data.decode(enc)
-            except UnicodeDecodeError:
-                continue
-        return data.decode("utf-8", errors="replace")
-    return data.decode("ascii")
+    import proc_stream
+    return proc_stream.decode_output(data)
 
 
 def _lookup(options, value):
