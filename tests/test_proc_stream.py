@@ -54,10 +54,38 @@ class DecodeOutputTest(unittest.TestCase):
         self.assertTrue(out)
 
     def test_config_manager_alias_delegates(self):
-        # 兼容别名必须与实现完全一致（diagnose_llm / lora_trainer / pack_manager 还在用旧名）
-        for raw in (b"ascii only", "你好".encode("gbk"), "こんにちは".encode("cp932"), b"\xff\xff"):
+        # 兼容别名必须与实现完全一致（白名单里的 7 个调用方还在用旧名，
+        # 见下方 CompatAliasGuardTest）
+        for raw in (b"ascii only", "你好".encode("gbk"), "こんにちは".encode("cp932"), b"\x81"):
             self.assertEqual(config_manager.decode_process_output(raw),
                              proc_stream.decode_output(raw))
+
+
+class CompatAliasGuardTest(unittest.TestCase):
+    """守护：decode_process_output 只是兼容别名，白名单（既有调用方 + 别名本体）
+    之外不允许出现新调用——新代码直接 import proc_stream。P2 把下面这些调用方的
+    子进程读取收敛到 proc_stream 后，连别名一起删除，届时同步收紧白名单。"""
+
+    ALLOWED = {
+        "config_manager.py",       # 别名本体
+        "diagnose_llm.py", "lora_trainer.py", "pack_manager.py",
+        "process_manager.py", "vlm_caption_service.py",
+        "vlm_venv_manager.py", "webview_api.py",
+    }
+
+    def test_no_new_callers_of_compat_alias(self):
+        app_dir = _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))), "app")
+        offenders = []
+        for dirpath, _dirs, files in _os.walk(app_dir):
+            for name in files:
+                if not name.endswith(".py") or name in self.ALLOWED:
+                    continue
+                full = _os.path.join(dirpath, name)
+                with open(full, encoding="utf-8") as f:
+                    if "decode_process_output(" in f.read():
+                        offenders.append(_os.path.relpath(full, app_dir))
+        self.assertEqual(offenders, [],
+                         "decode_process_output 出现白名单外新调用（新代码请直接用 proc_stream）：" + ", ".join(offenders))
 
 
 if __name__ == "__main__":
