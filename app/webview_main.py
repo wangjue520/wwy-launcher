@@ -3,7 +3,7 @@
 Forge WebUI 启动器（pywebview 版）入口。
 
 界面是 web/ 下的 HTML/CSS/JS（Edge WebView2 渲染，Windows 10/11 基本都自带
-WebView2 运行时），后端逻辑在 webview_api.py，通过 pywebview 的 js_api 桥接。
+WebView2 运行时），后端逻辑在 launcher_api/ 包（按业务分模块），通过 pywebview 的 js_api 桥接。
 
 运行方式：
     pip install pywebview requests
@@ -48,7 +48,7 @@ import webview
 from webview.dom import DOMEventHandler
 
 import config_manager as cm
-from webview_api import LauncherApi
+from launcher_api import LauncherApi
 
 ICON_PATH = os.path.join(APP_DIR, "assets", "wwy_launcher_icon.ico")
 

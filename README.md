@@ -387,7 +387,9 @@ wwy-launcher/
 ├─ launcher_config.json ← 配置（首次运行自动生成，更新时保留）
 ├─ app/                 ← 全部 Python 代码
 │  ├─ webview_main.py      ← 入口：创建窗口、关闭前确认
-│  ├─ webview_api.py       ← JS ↔ Python 桥接层：所有页面逻辑、事件推送
+│  ├─ launcher_api/        ← JS ↔ Python 桥接层：页面逻辑、事件推送，按业务分模块
+│  │                         （core 本体 / deploy 部署 / models 模型 / plugins 插件 / diag 诊断 …，见包里 __init__.py）
+│  ├─ webview_api.py       ← 旧名字的兼容入口（转到 launcher_api）
 │  ├─ process_manager.py   ← 每个实例一个启动器（进程树/端口/就绪判定）
 │  ├─ model_library.py     ← 拖拽上传、共享模型库合并去重、LoRA 整理、移动记录与撤销
 │  ├─ output_index.py      ← 输出管理器：SQLite 索引、角色识别、收藏夹、本地文件服务
