@@ -375,6 +375,67 @@ class ExitTests(unittest.TestCase):
     def test_normal_automatic_restart(self):
         self.assertEqual(self.runner(["Restarting...\n"]).status_text, "已正常退出（自动重启）")
 
+    def stopped(self, before, after=()):
+        """读到 before 之后用户点「停止」，进程被结束（返回码 1）。返回 (runner, 推给界面的日志)"""
+        host = Mock()
+        host.instance_cfg.return_value = {"gpu_backend": ""}
+        runner = pm.InstanceRunner(host, "test")
+        runner.proc = Mock()
+
+        def chunks():
+            for s in before:
+                yield s.encode()
+            runner.stop()
+            for s in after:
+                yield s.encode()
+            yield b""
+        runner.proc.stdout.read1.side_effect = chunks()
+        runner.proc.wait.return_value = 1
+        runner._reader(runner.gen, False, False)
+        logs = "".join(c.kwargs.get("text", "") for c in host._emit.call_args_list
+                       if c.args[:2] == ("launch", "log"))
+        return runner, logs
+
+    def test_stop_after_ready_is_not_a_failed_start(self):
+        # 启动时某个自定义节点报过错、但已经跑起来了；手动停止不该在日志里补一句「启动失败」
+        runner, logs = self.stopped(["Traceback (most recent call last):\n",
+                                     "FileNotFoundError: custom_nodes/x/__init__.py\n",
+                                     "Running on local URL: http://127.0.0.1:7860\n"],
+                                    after=["KeyboardInterrupt Error\n"])
+        self.assertEqual(runner.status_text, "已停止")
+        self.assertNotIn("启动失败", logs)
+        self.assertIn("返回码: 1", logs)
+
+    def test_stop_before_ready_with_plain_error_is_not_a_failed_start(self):
+        # 还在启动就被用户停掉：程序不是自己「报错并退出」的
+        runner, logs = self.stopped(["ImportError: some custom node is broken\n"])
+        self.assertEqual(runner.status_text, "已停止")
+        self.assertNotIn("启动失败", logs)
+
+    def test_stop_before_ready_keeps_recognized_fatal_hint(self):
+        # 认得出来的致命错误（卡住没退、用户只好点停止）照常给说明
+        runner, logs = self.stopped(["RuntimeError: operator torchvision::nms does not exist\n"])
+        self.assertEqual(runner.status_text, "已停止")
+        self.assertIn("torchvision 和 torch 不配套", logs)
+
+    def test_failed_round_after_an_earlier_ready_round_still_fails(self):
+        # 「到过就绪」按轮次记：上一轮就绪过，不能让这一轮的启动失败被放过
+        host = Mock()
+        host.instance_cfg.return_value = {"gpu_backend": ""}
+        runner = pm.InstanceRunner(host, "test")
+        for chunks, expect in ((["Running on local URL: http://127.0.0.1:7860\n"], "已正常退出"),
+                               (["RuntimeError: backend broken\n"], "启动失败")):
+            with runner.lock:
+                runner.gen += 1
+                runner.opened = False
+                runner.url = None
+            runner.fatal_hint = runner.output_tail = ""
+            runner.proc = Mock()
+            runner.proc.stdout.read1.side_effect = [s.encode() for s in chunks] + [b""]
+            runner.proc.wait.return_value = 0
+            runner._reader(runner.gen, False, False)
+            self.assertIn(expect, runner.status_text)
+
 
 if __name__ == "__main__":
     unittest.main()
