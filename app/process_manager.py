@@ -20,6 +20,7 @@ import traceback
 import webbrowser
 
 import config_manager as cm
+import instance_detach as idt
 import pip_history
 
 WEBUI_ENTRY_SCRIPT = "webui.bat"
@@ -425,6 +426,8 @@ class InstanceRunner:
         self.gen = 0
         self.opened = False
         self.ready_gen = None        # 哪一轮启动到过「就绪」（见 _reader 收尾：不能看 url，停止时会先清空）
+        self.log_path = None         # 这一轮的输出写在哪个日志文件里（走管道时为 None，见 _popen）
+        self.adopted = False         # 这一轮不是本次启动器启动的，是重启后接回来的
         self.stop_gen = None         # 哪一轮是用户点「停止」结束的
         self.watch_ports = []
         self.pre_pids = set()
@@ -489,6 +492,7 @@ class InstanceRunner:
             if pm:
                 self.port = int(pm.group(1))
         self.set_status("ready", text, url=url)
+        self._remember()
         pip_history.record_instance_async(self.api, self.iid,
                                           f"{self.label()} 启动过程中自己装 / 升级的（启动时会按 requirements 补装依赖）")
         if auto_open and self.remote_started:
@@ -805,7 +809,9 @@ class InstanceRunner:
 
         self.output_tail = ""
         self.fatal_hint = ""
+        self.adopted = False
         self.set_status("starting", f"启动中，等待 {self.label()} 输出监听地址...", url=None)
+        self._remember()
         self.emit("state", running=True)
         auto_open = self._auto_open(cfg, root)
         if not auto_open and cfg.get("auto_open_browser_on_ready", True):
@@ -818,10 +824,101 @@ class InstanceRunner:
         kw = {}
         if os.name != "nt":
             kw["start_new_session"] = True
-        return subprocess.Popen(
-            cmd, cwd=cwd, env=env,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW, **kw)
+        # 输出写进日志文件、启动器跟着读，不走管道：启动器重启（比如更新之后）时实例不受影响，
+        # 起来后还能接回来，见 instance_detach。日志文件开不了就退回管道（这一轮重启前得先停）
+        self.log_path = None
+        try:
+            path = idt.new_log_path(self.iid)
+            out = open(path, "wb")
+        except OSError:
+            path = out = None
+        if out is None:
+            return subprocess.Popen(
+                cmd, cwd=cwd, env=env,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW, **kw)
+        try:
+            proc = subprocess.Popen(
+                cmd, cwd=cwd, env=env,
+                stdout=out, stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW, **kw)
+        finally:
+            out.close()             # 子进程拿到的是它自己那份句柄
+        proc.stdout = idt.TailReader(path, lambda: proc.poll() is None)
+        self.log_path = path
+        return proc
+
+    # ---------------------------------------------------------- 重启后接回 ----
+    ADOPT_REPLAY = 32 * 1024        # 接回来时回放日志末尾这么多，界面上能接着看
+
+    def detachable(self):
+        """正在跑、而且启动器重启后能接回来（输出走的是日志文件）"""
+        return self.running() and bool(self.log_path)
+
+    def _remember(self):
+        """把这一轮的进程记下来，启动器重启后凭它接回"""
+        proc = self.proc
+        if not proc or not self.log_path or proc.poll() is not None:
+            return
+        try:
+            idt.remember(self.iid, {
+                "pid": proc.pid, "ctime": idt.process_ctime(proc.pid), "log": self.log_path,
+                "state": self.state, "url": self.url or "", "port": self.port or 0,
+                "watch_ports": [int(p) for p in self.watch_ports or []], "comfy": self.is_comfy(),
+            })
+        except Exception:
+            pass
+
+    def adopt(self, entry, hold=None):
+        """
+        启动器重启后把还在跑的实例接回来。entry 来自 instance_detach.alive_entries()；
+        hold 是一个 Event，set 之后才开始回放日志（等界面起来，不然前面几行没人收）。成功返回 True。
+        """
+        if self.running():
+            return False
+        proc = idt.AdoptedProc(entry.get("pid") or 0)
+        if proc.poll() is not None:
+            return False
+        path = entry.get("log") or ""
+        try:
+            start = max(0, os.path.getsize(path) - self.ADOPT_REPLAY)
+            proc.stdout = idt.TailReader(path, lambda: proc.poll() is None, start=start, hold=hold,
+                                         skip_partial_line=start > 0)
+        except OSError:
+            return False
+        ready = entry.get("state") == "ready" and bool(entry.get("url"))
+        with self.lock:
+            self.gen += 1
+            gen = self.gen
+            self.opened = ready
+            self.ready_gen = gen if ready else None
+            self.url = entry.get("url") if ready else None
+        self.proc = proc
+        self.log_path = path
+        self.adopted = True
+        self.port = int(entry.get("port") or 0) or None
+        self.watch_ports = [int(p) for p in entry.get("watch_ports") or []]
+        self.pre_pids = set()
+        self.output_tail = ""
+        self.fatal_hint = ""
+        comfy = bool(entry.get("comfy"))
+        if ready:
+            self.set_status("ready", f"已就绪，实际访问地址: {self.url}", url=self.url)
+        else:
+            self.set_status("starting", f"启动中，等待 {self.label()} 输出监听地址...", url=None)
+        self.emit("state", running=True)
+
+        def read():
+            if hold is not None:
+                hold.wait(15)
+                time.sleep(1.5)         # 界面拿完状态还要一小会儿才挂好日志的接收
+            self.log(f"[启动器] 启动器重启前 {self.label()} 就在运行（PID {proc.pid}），已接回，"
+                     "下面接着显示它的输出\n")
+            self._reader(gen, False, comfy)
+        self.api._spawn(read, name=f"launch-reader-{self.iid}")
+        if not ready:
+            self.api._spawn(lambda: self._port_watcher(gen, False), name=f"launch-port-{self.iid}")
+        return True
 
     def _spawn_comfy(self, root, cfg, log):
         comfy_dir, _ = cm.comfy_layout(root)
@@ -995,6 +1092,7 @@ class InstanceRunner:
                                    f"  · {startup_error}\n"
                                    "  · 请查看上方完整错误日志，按报错修复环境后重试；无法判断时请把日志发给维护者")
             self.log(f"\n[启动器] 进程已结束，返回码: {rc}\n")
+            idt.forget(self.iid, getattr(proc, "pid", None))
             pip_history.record_instance_async(
                 self.api, self.iid, f"{self.label()} 这次运行期间的变化（比如在 ComfyUI-Manager 里装节点时装的依赖）"
                 if comfy else f"{self.label()} 这次运行期间的变化（启动时补装的依赖、扩展自己装的包）")
@@ -1045,6 +1143,7 @@ class InstanceRunner:
             self.gen += 1
             self.opened = True
             self.url = None
+        idt.forget(self.iid)
         killed = self.kill_tree()
         if killed:
             self.log(f"\n[启动器] 已终止 {self.label()} 进程树（含子进程，端口已释放）\n")

@@ -95,6 +95,8 @@ class LauncherApi:
 
         # 启动器自更新
         self._update_running = False
+        self._detaching = False              # 正在「留着实例重启启动器」：关窗口时不拦、不杀实例
+        self._frontend_seen = threading.Event()   # 界面第一次来取状态之后 set（接回的实例等它再回放日志）
         self._update_lock = threading.Lock()
 
         # 模型下载页（Civitai / liblib 共用一套界面）
@@ -522,6 +524,7 @@ class LauncherApi:
     # ---------------------------------------------------------- 配置 ----
 
     def get_state(self):
+        self._frontend_seen.set()
         # 第一次拿状态 = 前端已就绪：根目录为空/失效（新用户、换了电脑）就在后台找一下本机的安装
         if not getattr(self, "_auto_pick_started", False):
             self._auto_pick_started = True
@@ -816,3 +819,22 @@ class LauncherApi:
 
     def launch_stop(self, iid=None):
         return self._runner(iid).stop()
+
+    def adopt_running(self):
+        """启动器起来时把上次留着跑的实例接回来（更新 / 重启启动器不用先停实例，见 instance_detach）。
+        返回接回来的实例 id。"""
+        import instance_detach as idt
+        adopted = []
+        try:
+            entries = idt.alive_entries()
+        except Exception:
+            return adopted
+        for iid, entry in entries.items():
+            if cm.find_instance(self.cfg, iid) is None:
+                continue                    # 实例已经从启动器里移除了：不接，进程留给用户自己处理
+            try:
+                if self._runner(iid).adopt(entry, hold=self._frontend_seen):
+                    adopted.append(iid)
+            except Exception:
+                pass
+        return adopted

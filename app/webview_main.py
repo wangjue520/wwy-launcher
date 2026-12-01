@@ -269,8 +269,14 @@ def main():
         background_color="#16171c",
     )
     api._set_window(window)
+    try:   # 上次重启启动器时留着跑的实例：接回来（见 instance_detach）
+        api.adopt_running()
+    except Exception:
+        pass
 
     def on_closing():
+        if api._detaching:      # 留着实例重启启动器：直接关，不弹确认、不结束实例
+            return True
         # 部署进行中关窗会把正在装 torch 的进程树孤儿化（下次启动连环卡），
         # 所以和实例运行中一样走「取消关闭 + 弹确认框」的路径
         if api.webui_running() or api.deploy_running():

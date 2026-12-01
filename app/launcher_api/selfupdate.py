@@ -9,6 +9,7 @@ import threading
 
 import updater
 
+from launcher_api import trainer as api_trainer
 from launcher_api.common import APP_DIR
 
 
@@ -56,11 +57,17 @@ def _api_launcher_update(self):
 
 
 def _api_launcher_restart(self):
-    """更新完成后重启启动器：拉起 启动WWY启动器.bat 再关掉当前窗口。"""
+    """更新完成后重启启动器：拉起 启动WWY启动器.bat 再关掉当前窗口。
+    正在运行的实例不用停：它们的输出写在日志文件里，新启动器起来后按进程号接回（instance_detach）。"""
+    # 接不回来的才拦：输出走管道的实例（日志文件没开成）、部署任务、启动器开的 LoRA 训练器
     # 提示里按实际在跑的实例类型说 ComfyUI / WebUI（label() 取自实例配置），
     # 纯 ComfyUI 用户不该看到一句 "WebUI 仍在运行"
-    running_labels = sorted({r.label() for r in list(self._runners.values()) if r.running()})
-    busy = running_labels + (["部署任务"] if self.deploy_running() else [])
+    running = [r for r in list(self._runners.values()) if r.running()]
+    busy = sorted({r.label() for r in running if not r.detachable()})
+    if self.deploy_running():
+        busy.append("部署任务")
+    if api_trainer._trainer_managed(self):
+        busy.append("LoRA 训练器")
     if busy:
         return {"ok": False, "error": "、".join(busy) + " 仍在运行，请先停止再重启启动器"}
     try:
@@ -72,10 +79,11 @@ def _api_launcher_restart(self):
                              cwd=APP_DIR)
     except Exception as e:
         return {"ok": False, "error": f"重启失败: {e}"}
+    self._detaching = True          # 从这里起关窗口不再弹「实例正在运行」，也不结束实例
     if self._window:
         # 延迟一点再销毁窗口，让本次 JS 调用的返回值先送回去
         threading.Timer(0.5, self._window.destroy).start()
-    return {"ok": True}
+    return {"ok": True, "kept": len(running)}
 
 
 # 挂到 LauncherApi 上的方法：前端的 window.pywebview.api.<名字> → 这里的函数（launcher_api/__init__.py 统一挂）

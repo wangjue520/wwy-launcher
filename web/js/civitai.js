@@ -277,12 +277,110 @@
     });
   }
 
+  /* ---------- 内置浏览器逛 C 站 ----------
+   * 窗口和下载都在后端（launcher_api/browser.py）；这里只有入口按钮和任务列表。 */
+  const CB_STATE = { queued: "排队中", preparing: "正在识别类型、确定文件夹…", downloading: "下载中",
+                     done: "已完成", error: "失败", cancelled: "已取消" };
+  const cbTasks = new Map();     // id → 任务
+  const cbActive = (t) => t.state === "queued" || t.state === "preparing" || t.state === "downloading";
+
+  function cbRender() {
+    const box = $("#cb-tasks");
+    const list = Array.from(cbTasks.values()).sort((a, b) => b.id - a.id);
+    box.hidden = !list.length;
+    if (!list.length) { box.innerHTML = ""; return; }
+    box.innerHTML = list.map((t) => {
+      const pct = t.total > 0 ? Math.min(100, t.downloaded / t.total * 100) : (t.state === "done" ? 100 : 0);
+      let sub = CB_STATE[t.state] || t.state;
+      if (t.state === "downloading") sub += `　${App.fmtBytes(t.downloaded)} / ${App.fmtBytes(t.total)}（${pct.toFixed(1)}%）`;
+      if (t.state === "done") sub = (t.note || "已完成") + "　" + (t.path || "");
+      else if (t.folder) sub += "　→ " + t.folder;
+      if (t.state === "error") sub = "失败：" + (t.error || "");
+      const act = cbActive(t)
+        ? `<button class="btn btn-sm" data-cb-cancel="${t.id}">取消</button>`
+        : (t.state === "done" && t.path ? `<button class="btn btn-sm" data-cb-reveal="${t.id}">打开所在文件夹</button>` : "");
+      return `<div class="cb-task">
+        <div class="cb-task-name" title="${App.esc(t.name || "")}">${App.esc(t.name || "")}${t.model ? `<span class="hint">　${App.esc(t.model)}</span>` : ""}</div>
+        <div class="cb-task-act">${act}</div>
+        <div class="cb-task-sub${t.state === "error" ? " err" : ""}" title="${App.esc(sub)}">${App.esc(sub)}</div>
+        ${cbActive(t) ? `<div class="cb-task-bar"><i style="width:${pct.toFixed(1)}%"></i></div>` : ""}
+      </div>`;
+    }).join("") + (list.some((t) => !cbActive(t))
+      ? `<div class="cb-tasks-foot"><button class="btn btn-sm" id="cb-clear">清掉已结束的</button></div>` : "");
+  }
+
+  function cbSetState(s) {
+    if (!s) return;
+    $("#cb-state").textContent = s.available === false ? "这个环境开不了内置浏览器，会改用系统浏览器打开"
+      : s.open ? "内置浏览器已打开" : s.remembered ? "已记住上次的登录" : "";
+    $("#cb-forget").disabled = !(s.open || s.remembered);
+  }
+
+  async function cbRefresh() {
+    try {
+      const s = await App.api.civitai_browser_state();
+      if (!s || !s.ok) return;
+      cbTasks.clear();
+      (s.tasks || []).forEach((t) => cbTasks.set(t.id, t));
+      cbSetState(s);
+      cbRender();
+    } catch (e) { /* 旧后端 / 预览模式没有这个接口 */ }
+  }
+
+  function cbInit() {
+    $("#cb-open").addEventListener("click", async () => {
+      try {
+        const r = await App.api.civitai_browser_open("");
+        if (r && r.ok) { cbRefresh(); return; }
+        if (r && r.fallback) {
+          App.toast((r.error || "内置浏览器不可用") + "，已改用系统浏览器打开", "", 6000);
+          App.api.open_url(r.url || "https://civitai.com/");
+        } else App.toast((r && r.error) || "打开失败", "error", 5000);
+      } catch (e) { App.toast("打开失败：" + e.message, "error", 5000); }
+    });
+    $("#cb-forget").addEventListener("click", async () => {
+      const ok = await App.confirm("退出登录并清除浏览数据",
+        "会关掉内置浏览器，并删掉它记住的 C 站登录状态和浏览数据。下载过的模型不受影响。下次打开需要重新登录。",
+        "清除", true);
+      if (!ok) return;
+      $("#cb-forget").disabled = true;
+      try { await App.api.civitai_browser_forget(); } catch (e) { App.toast("清除失败：" + e.message, "error"); }
+    });
+    $("#cb-tasks").addEventListener("click", async (e) => {
+      const c = e.target.closest("[data-cb-cancel]"), r = e.target.closest("[data-cb-reveal]");
+      if (c) { try { await App.api.civitai_browser_cancel(Number(c.dataset.cbCancel)); } catch (err) {} }
+      else if (r) {
+        try {
+          const res = await App.api.civitai_browser_reveal(Number(r.dataset.cbReveal));
+          if (res && res.ok === false) App.toast(res.error || "打不开所在文件夹", "error");
+        } catch (err) { App.toast("打不开所在文件夹：" + err.message, "error"); }
+      }
+      else if (e.target.id === "cb-clear") { try { await App.api.civitai_browser_clear_done(); } catch (err) {} cbRefresh(); }
+    });
+    App.on("cbrowser", "task", (e) => {
+      const before = cbTasks.get(e.task.id);
+      cbTasks.set(e.task.id, e.task);
+      cbRender();
+      if (before && before.state !== e.task.state) {
+        if (e.task.state === "done") App.toast("内置浏览器下载完成：" + (e.task.path || e.task.name), "ok", 5000);
+        else if (e.task.state === "error") App.toast("内置浏览器下载失败：" + (e.task.error || e.task.name), "error", 7000);
+      }
+    });
+    App.on("cbrowser", "window", () => cbRefresh());
+    App.on("cbrowser", "forgot", (e) => {
+      cbRefresh();
+      App.toast(e.ok ? "已退出登录，浏览数据已清除" : (e.error || "清除失败"), e.ok ? "ok" : "error", 6000);
+    });
+    cbRefresh();
+  }
+
   App.pages.civitai = {
-    onShow() { h3Refresh(); if (App.catalog) App.catalog.refresh(); },
+    onShow() { h3Refresh(); if (App.catalog) App.catalog.refresh(); cbRefresh(); },
     init(state) {
       if (App.catalog) App.catalog.init();   // 目录内容等切到这一页（onShow）时再读
       h3Init();
       h3Refresh();
+      cbInit();
       log = App.pageLog("civitai", "模型下载");
       prog = App.progress($("#cv-progress"));
       prog.hide();
