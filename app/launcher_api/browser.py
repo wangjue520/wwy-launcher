@@ -207,7 +207,7 @@ def _run_task(self, task):
     cd.download_preview_image(path, info, api_key)
     task["state"], task["path"] = "done", path
     task["downloaded"] = task["total"] = os.path.getsize(path)
-    task["dest"] = os.path.dirname(path)
+    task["_root"], task["dest"] = dest, os.path.dirname(path)
     _push(self, task)
     log(f"[内置浏览器] 下载完成: {path}")
     _toast(self, f"下载完成：{os.path.basename(path)}\n位置：{path}", "ok", 8000)
@@ -290,6 +290,33 @@ def _api_civitai_browser_cancel(self, task_id):
     return {"ok": False, "error": "这个任务已经结束了"}
 
 
+def locate(task):
+    """下完的文件现在在哪：LoRA 下完会被自动归类挪进子文件夹，记下的路径就不对了，到保存位置下面按文件名找"""
+    path = task.get("path") or ""
+    if path and os.path.isfile(path):
+        return path
+    name, root = os.path.basename(path), task.get("_root") or task.get("dest") or ""
+    if name and os.path.isdir(root):
+        for dirpath, _dirs, files in os.walk(root):
+            if name in files:
+                return os.path.join(dirpath, name)
+    return root if os.path.isdir(root) else ""
+
+
+def _api_civitai_browser_reveal(self, task_id):
+    """在资源管理器里显示这个任务下好的文件"""
+    st = _st(self)
+    with st["lock"]:
+        task = next((t for t in st["tasks"] if t["id"] == int(task_id)), None)
+    target = locate(task) if task else ""
+    if not target:
+        return {"ok": False, "error": "没找到这个文件，可能已经被移走或删除"}
+    if os.path.isdir(target):
+        os.startfile(target)  # noqa: S606 - 打开的是启动器自己下载的保存目录
+        return {"ok": True}
+    return self.reveal_in_explorer(target)
+
+
 def _api_civitai_browser_clear_done(self):
     st = _st(self)
     with st["lock"]:
@@ -326,5 +353,6 @@ API = {
     "civitai_browser_state": _api_civitai_browser_state,
     "civitai_browser_cancel": _api_civitai_browser_cancel,
     "civitai_browser_clear_done": _api_civitai_browser_clear_done,
+    "civitai_browser_reveal": _api_civitai_browser_reveal,
     "civitai_browser_forget": _api_civitai_browser_forget,
 }

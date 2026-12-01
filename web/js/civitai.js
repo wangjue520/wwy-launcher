@@ -349,7 +349,12 @@
     $("#cb-tasks").addEventListener("click", async (e) => {
       const c = e.target.closest("[data-cb-cancel]"), r = e.target.closest("[data-cb-reveal]");
       if (c) { try { await App.api.civitai_browser_cancel(Number(c.dataset.cbCancel)); } catch (err) {} }
-      else if (r) { const t = cbTasks.get(Number(r.dataset.cbReveal)); if (t && t.path) App.api.reveal_in_explorer(t.path); }
+      else if (r) {
+        try {
+          const res = await App.api.civitai_browser_reveal(Number(r.dataset.cbReveal));
+          if (res && res.ok === false) App.toast(res.error || "打不开所在文件夹", "error");
+        } catch (err) { App.toast("打不开所在文件夹：" + err.message, "error"); }
+      }
       else if (e.target.id === "cb-clear") { try { await App.api.civitai_browser_clear_done(); } catch (err) {} cbRefresh(); }
     });
     App.on("cbrowser", "task", (e) => {

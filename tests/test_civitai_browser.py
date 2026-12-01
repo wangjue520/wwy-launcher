@@ -161,6 +161,20 @@ class TaskTest(unittest.TestCase):
         self.assertFalse(br._api_civitai_browser_cancel(self.api, self.tasks()[0]["id"])["ok"])
         self.assertEqual(br._api_civitai_browser_clear_done(self.api)["tasks"], [])
 
+    def test_locate_follows_file_moved_into_subfolder(self):
+        # LoRA 下完被自动归类挪进子文件夹：「打开所在文件夹」要找得到
+        self.click()
+        self.assertTrue(self.wait(lambda: self.tasks() and self.tasks()[0]["state"] == "done"))
+        task = br._st(self.api)["tasks"][0]
+        self.assertEqual(br.locate(task), task["path"])
+        sub = os.path.join(self.tmp, "emb", "SD1.5", "画风")
+        os.makedirs(sub)
+        moved = os.path.join(sub, os.path.basename(task["path"]))
+        os.replace(task["path"], moved)
+        self.assertEqual(br.locate(task), moved)
+        os.remove(moved)
+        self.assertEqual(br.locate(task), os.path.join(self.tmp, "emb"))     # 文件没了：退到保存目录
+
     def test_non_model_download_is_ignored(self):
         self.click(name="click.zip", frm="", url="https://codeload.github.com/pallets/click/zip/refs/tags/8.1.7")
         self.assertEqual(self.tasks(), [])

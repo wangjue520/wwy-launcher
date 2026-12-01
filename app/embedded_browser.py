@@ -93,10 +93,29 @@ def install():
                         uri = str(a.Uri)
                         if s.track_re.search(uri):
                             s.last_tracked = uri
+                        elif getattr(a, "IsRedirected", None) is False:
+                            # 用户去了别的页面（不是下载链接跳转出来的）：之前点的那次下载到此为止，
+                            # 别让后面不相干的下载算到它头上
+                            s.last_tracked = ""
                     except Exception:
                         pass
                 s._handlers.append(on_nav)
                 sender.CoreWebView2.NavigationStarting += on_nav
+
+                def on_permission(_sender, a):
+                    # 浏览器内核默认拦「同一个页面连着自动下载好几个文件」。这个窗口里的下载都交给启动器、
+                    # 而且只认 C 站的模型链接，放行不会多出别的风险；不放行的话一页里点第二个文件可能没反应
+                    try:
+                        from Microsoft.Web.WebView2.Core import CoreWebView2PermissionKind, CoreWebView2PermissionState
+                        if a.PermissionKind == CoreWebView2PermissionKind.MultipleAutomaticDownloads:
+                            a.State = CoreWebView2PermissionState.Allow
+                    except Exception:
+                        pass
+                s._handlers.append(on_permission)
+                try:
+                    sender.CoreWebView2.PermissionRequested += on_permission
+                except Exception:
+                    pass
 
             def on_new_window_request(self, sender, args):
                 if _session_of(self.pywebview_window) is None:
