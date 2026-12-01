@@ -661,6 +661,17 @@
           <div class="progress" id="h3-progress" hidden><div class="progress-bar"></div><span class="progress-text"></span></div>
         </div>
 
+        <div class="card" id="cb-card">
+          <div class="card-title">在内置浏览器里逛 C 站，点下载就放进对应文件夹</div>
+          <div class="action-row">
+            <button class="btn btn-accent" id="cb-open"><svg class="btn-icon"><use href="#i-download"/></svg>打开 C 站</button>
+            <button class="btn" id="cb-forget" title="关掉内置浏览器，删掉它记住的登录状态和浏览数据；下载过的模型不动">退出登录并清除浏览数据</button>
+            <span class="hint" id="cb-state"></span>
+          </div>
+          <div class="hint">在弹出的窗口里像平时一样逛 C 站、登录账号（登录一次就记住，下次不用再登）。看中模型直接点网页上的「Download」：启动器接手下载，自动认类型、放进当前实例（或共享模型库）对应的文件夹，支持断点续传。需要登录才能下的模型，登录后同样直接点下载，不用再填 API Key。用邮箱登录的，把邮件里的登录链接复制下来，粘到窗口左下角的地址栏里回车。账号和密码只在网页里输入，启动器不读取也不保存。</div>
+          <div class="cb-tasks" id="cb-tasks" hidden></div>
+        </div>
+
         <div class="card">
           <div class="card-title">输入 Civitai / liblib 模型网址 / 版本网址 / ID</div>
           <div class="row">

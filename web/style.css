@@ -379,6 +379,17 @@ input[type="range"]:focus::-webkit-slider-thumb { box-shadow: 0 0 0 3px rgba(255
 
 /* ============ 提示文字 ============ */
 .hint { color: var(--text-faint); font-size: 12px; line-height: 1.6; margin: 8px 0 2px; user-select: text; }
+/* 模型下载页：内置浏览器的下载任务列表 */
+.cb-tasks { margin-top: 12px; border-top: 1px solid var(--line, rgba(128,128,128,.25)); }
+.cb-tasks[hidden] { display: none; }
+.cb-task { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; padding: 9px 0; border-bottom: 1px solid var(--line, rgba(128,128,128,.25)); font-size: 13px; }
+.cb-task-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
+.cb-task-sub { grid-column: 1 / 2; color: var(--text-faint); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
+.cb-task-sub.err { color: var(--danger, #d43c2c); white-space: normal; }
+.cb-task-act { grid-row: 1 / 3; grid-column: 2; align-self: center; display: flex; gap: 8px; }
+.cb-task-bar { grid-column: 1 / 3; height: 3px; background: var(--line, rgba(128,128,128,.25)); margin-top: 4px; }
+.cb-task-bar > i { display: block; height: 100%; width: 0; background: var(--yel, #ffd400); transition: width .2s linear; }
+.cb-tasks-foot { display: flex; justify-content: flex-end; padding-top: 8px; }
 .hint-block {
   position: relative;
   background: rgba(255, 242, 0, .12); border: 1px solid var(--line);
