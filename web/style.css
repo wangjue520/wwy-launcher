@@ -130,6 +130,9 @@ body {
 }
 .nav-item svg { width: 17px; height: 17px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .nav-item:hover { background: var(--ink-2); color: #f1f2ee; }
+/* 拖着文件停在这一项上：虚线 = 在计时，实线 = 已切过去（见 core.js 的 bindDragNav） */
+.nav-item.drag-hover { outline: 1px dashed currentColor; outline-offset: -2px; }
+.nav-item.drag-arm { outline: 2px solid var(--yel, #ffd400); outline-offset: -2px; }
 .nav-item:hover::after { color: #9a9ca0; }
 .nav-item:active { transform: translateX(1px); }
 .nav-item.active {

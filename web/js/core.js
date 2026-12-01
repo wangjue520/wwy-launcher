@@ -489,6 +489,42 @@
       dbg(`onDropped paths=${paths.join("|")}`);
       mod.onDropped(paths);
     });
+    bindDragNav(hasFiles);
+  }
+
+  /* ---------- 拖着文件切页面 ----------
+   * 拖着文件在侧栏某一项上停一下，就切到那一页，不用先松手点菜单再重新拖（群友写的外置补丁 drag-nav-switch.js 并进来的）。
+   * 只在拖文件时生效；已经在那一页、或这一项当前不显示时不动。 */
+  const DRAG_NAV_DELAY = 550;       // 停多久算「要去这一页」
+  function bindDragNav(hasFiles) {
+    let item = null, timer = null;
+    const clear = () => {
+      if (timer) { clearTimeout(timer); timer = null; }
+      if (item) { item.classList.remove("drag-hover", "drag-arm"); item = null; }
+    };
+    const itemOf = (e) => {
+      const t = e.target && e.target.closest ? e.target.closest("#nav .nav-item") : null;
+      return t && !t.hidden && t.dataset.page ? t : null;
+    };
+    document.addEventListener("dragover", (e) => {
+      if (!hasFiles(e)) return;
+      const it = itemOf(e);
+      if (it === item) return;
+      clear();
+      if (!it || it.classList.contains("active")) return;
+      item = it;
+      it.classList.add("drag-hover");
+      timer = setTimeout(() => {
+        timer = null;
+        it.classList.remove("drag-hover");
+        it.classList.add("drag-arm");
+        App.showPage(it.dataset.page);
+        setTimeout(() => it.classList.remove("drag-arm"), 350);
+      }, DRAG_NAV_DELAY);
+    }, true);
+    // relatedTarget 为空 = 拖出了窗口
+    document.addEventListener("dragleave", (e) => { if (!e.relatedTarget) clear(); }, true);
+    ["drop", "dragend"].forEach((ev) => document.addEventListener(ev, clear, true));
   }
 
   /* ---------- 全局事件 ---------- */
