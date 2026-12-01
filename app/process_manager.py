@@ -424,6 +424,8 @@ class InstanceRunner:
         self.lock = threading.Lock()
         self.gen = 0
         self.opened = False
+        self.ready_gen = None        # 哪一轮启动到过「就绪」（见 _reader 收尾：不能看 url，停止时会先清空）
+        self.stop_gen = None         # 哪一轮是用户点「停止」结束的
         self.watch_ports = []
         self.pre_pids = set()
         self.port = None             # 本轮实际使用/分配的端口（能确定时）
@@ -481,6 +483,7 @@ class InstanceRunner:
             if gen != self.gen or self.opened:
                 return False
             self.opened = True
+            self.ready_gen = gen
             self.url = url
             pm = re.search(r":(\d+)", url.split("//", 1)[-1])
             if pm:
@@ -980,7 +983,13 @@ class InstanceRunner:
             manager_restart = "restarting" in self.output_tail.lower()
             # 还没就绪就退出、且输出里认出了致命错误：webui.bat 结尾有 pause，
             # 按任意键后返回码是 0，不能凭返回码当成「正常退出」
-            failed_start = bool(self.fatal_hint or startup_error) and not self.url
+            # 「到没到过就绪」按轮次记，不看 self.url：用户点「停止」时 stop() 先把 url 清空，
+            # 看 url 会把已经跑起来、手动停掉的也判成启动失败（启动时哪个节点报过一次 Error 就中招）
+            was_ready = self.ready_gen == gen
+            # 还没就绪就被用户停掉：程序不是自己退出的，通用的「报错并退出」不成立；
+            # 认得出来的致命错误（卡住没退、用户只好点停止）照常给说明
+            user_stopped = self.stop_gen == gen
+            failed_start = not was_ready and bool(self.fatal_hint or (startup_error and not user_stopped))
             if failed_start and not self.fatal_hint:
                 self.fatal_hint = (f"[启动器] 启动失败：程序在监听地址出现前报错并退出。\n"
                                    f"  · {startup_error}\n"
@@ -1032,6 +1041,7 @@ class InstanceRunner:
     def stop(self):
         # 先作废代次，再动手杀进程（顺序反了会把正在退出的进程判成「刚就绪」）
         with self.lock:
+            self.stop_gen = self.gen
             self.gen += 1
             self.opened = True
             self.url = None
