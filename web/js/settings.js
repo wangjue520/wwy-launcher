@@ -277,13 +277,12 @@
     },
 
     async restart() {
+      // 正在运行的实例不用停：启动器重启后会按进程号把它们接回来（接不回来的情况后端会拦下并说明）
       const anyRunning = ((App.instances && App.instances.instances) || [])
-        .some((i) => i.status && i.status.running);
-      if (anyRunning || (App.state && App.state.launch && App.state.launch.running)) {
-        App.toast("还有实例在运行，请先停止再重启启动器", "error");
-        return;
-      }
-      const yes = await App.confirm("重启启动器", "更新已下载完成，现在重启启动器让新版本生效？");
+        .some((i) => i.status && i.status.running) ||
+        !!(App.state && App.state.launch && App.state.launch.running);
+      const yes = await App.confirm("重启启动器", "更新已下载完成，现在重启启动器让新版本生效？" +
+        (anyRunning ? "正在运行的实例不会被关掉，重启后启动器会自动把它们接回来，日志接着显示。" : ""));
       if (!yes) return;
       try {
         const r = await App.api.launcher_restart();
