@@ -3,7 +3,8 @@
 Windows 桌面程序（pywebview），代码在启动器目录的 `app/`（Python 后端）和 `web/`（界面）。
 - 配置：`launcher_config.json`（全局键 + `instances` 列表，每个实例有 id / name / webui_root / webui_branch 和各自的高级选项）
 - 启动器自己的日志：`launcher_data/launcher.log`；其他缓存在 `launcher_data/`
-- 后端入口 `app/webview_api.py`（LauncherApi），实例启动 `app/process_manager.py`（InstanceRunner），
+- 后端入口 `app/launcher_api/`（LauncherApi 在 core.py，各页面的接口按业务分在 deploy / models / plugins / diag 等模块，
+  `app/webview_api.py` 只是旧名字的兼容入口），实例启动 `app/process_manager.py`（InstanceRunner），
   启动参数拼接 `app/config_manager.py`（build_commandline_args / build_comfy_args），镜像 `app/mirror_manager.py`，
   代理 `app/proxy_manager.py` + 自动换路 `app/net_guard.py`，ComfyUI 节点 `app/comfy_nodes.py`，
   版本管理 `app/version_manager.py`，torch / 驱动兼容 `app/cuda_compat.py`、`app/torch_bootstrap.py`
