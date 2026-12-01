@@ -70,7 +70,10 @@ class CompatAliasGuardTest(unittest.TestCase):
         "config_manager.py",       # 别名本体
         "diagnose_llm.py", "lora_trainer.py", "pack_manager.py",
         "process_manager.py", "vlm_caption_service.py",
-        "vlm_venv_manager.py", "webview_api.py",
+        "vlm_venv_manager.py",
+        # 原来都在 webview_api.py 里，拆成 launcher_api 包以后落在这三个模块（按相对路径放行，
+        # 免得别处新建一个同名文件就混过去）
+        "launcher_api/deploy.py", "launcher_api/deploy_comfy.py", "launcher_api/plugins.py",
     }
 
     def test_no_new_callers_of_compat_alias(self):
@@ -78,9 +81,10 @@ class CompatAliasGuardTest(unittest.TestCase):
         offenders = []
         for dirpath, _dirs, files in _os.walk(app_dir):
             for name in files:
-                if not name.endswith(".py") or name in self.ALLOWED:
-                    continue
                 full = _os.path.join(dirpath, name)
+                rel = _os.path.relpath(full, app_dir).replace(_os.sep, "/")
+                if not name.endswith(".py") or rel in self.ALLOWED:
+                    continue
                 with open(full, encoding="utf-8") as f:
                     if "decode_process_output(" in f.read():
                         offenders.append(_os.path.relpath(full, app_dir))
