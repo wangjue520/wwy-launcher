@@ -92,6 +92,9 @@ class CaptionService:
     def _start_proc(self, py):
         env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1", PYTHONUNBUFFERED="1",
                    HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1",   # 模型都下好了，别让 transformers 去联网检查
+                   # transformers 5.25 起必装 kernels 包、默认去 HF 拿预编译内核（kernels-community/activation），
+                   # 离线必失败，模型就加载不了。这只是可选加速，固定关掉
+                   USE_HUB_KERNELS="0",
                    WWY_PARENT_PID=str(os.getpid()))                # 启动器一退出，模型进程马上跟着退出
         for k in ("PYTHONHOME", "PYTHONPATH"):
             env.pop(k, None)

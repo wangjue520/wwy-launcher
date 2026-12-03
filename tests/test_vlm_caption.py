@@ -25,6 +25,7 @@ from unittest import mock
 
 import vlm_caption_core as vc  # noqa: E402
 import vlm_caption_service as vcs  # noqa: E402
+import vlm_caption_worker as vcw  # noqa: E402
 import vlm_venv_manager as vv  # noqa: E402
 
 
@@ -392,6 +393,83 @@ class WorkerExitTest(unittest.TestCase):
 
 
 # ============================================================
+# 加载模型用哪个类：看 config.json，只试一次
+# ============================================================
+class ModelClassTest(Tmp):
+    class _Cls:
+        """假的 transformers 类：记下被调用几次，加载时报指定的错"""
+        def __init__(self, name, err=None):
+            self.name, self.err, self.calls = name, err, 0
+
+        def from_pretrained(self, d, **kw):
+            self.calls += 1
+            raise self.err
+
+    def _tf(self, *names, err=None):
+        import types
+        m = types.SimpleNamespace(__version__="9.9")
+        for n in names:
+            setattr(m, n, self._Cls(n, err))
+        return m
+
+    def _dir(self, text):
+        d = os.path.join(self.tmp, "m")
+        _touch(os.path.join(d, "config.json"), text)
+        return d
+
+    ALL = ("AutoModelForImageTextToText", "AutoModelForVision2Seq", "LlavaForConditionalGeneration")
+
+    def test_pick_by_model_type(self):
+        tf = self._tf(*self.ALL)
+        for mt, want in (("llava", "LlavaForConditionalGeneration"), ("qwen3_5", "AutoModelForImageTextToText"),
+                         ("qwen3_vl", "AutoModelForImageTextToText"), ("", "AutoModelForImageTextToText")):
+            d = self._dir(json.dumps({"model_type": mt}))
+            self.assertEqual(vcw.model_class(tf, d).name, want, mt)
+        old = self._tf("AutoModelForVision2Seq", "LlavaForConditionalGeneration")
+        self.assertEqual(vcw.model_class(old, self._dir('{"model_type": "qwen3_vl"}')).name, "AutoModelForVision2Seq")
+
+    def test_errors(self):
+        d = self._dir('{"model_type": "qwen3_vl"}')
+        with self.assertRaisesRegex(RuntimeError, "太旧"):      # 没有通用类也不拿 LLaVA 的凑数
+            vcw.model_class(self._tf("LlavaForConditionalGeneration"), d)
+        for bad in ("{", ""):
+            with self.assertRaisesRegex(RuntimeError, "config.json"):
+                vcw.model_class(self._tf(*self.ALL), self._dir(bad))
+        with self.assertRaisesRegex(RuntimeError, "config.json"):
+            vcw.model_class(self._tf(*self.ALL), os.path.join(self.tmp, "none"))
+
+    def test_load_failure_is_not_retried_with_llava(self):
+        """真正的报错原样抛出来，不再换 LLaVA 的类硬试（会占满显存）"""
+        tf = self._tf("AutoProcessor", *self.ALL, err=ValueError("真正的原因"))
+        torch = mock.MagicMock()
+        torch.cuda.is_available.return_value = True
+        with mock.patch.dict(sys.modules, {"torch": torch, "transformers": tf}), mock.patch.object(vcw, "log"):
+            with self.assertRaisesRegex(ValueError, "^真正的原因$"):
+                vcw.VLM(self._dir('{"model_type": "qwen3_vl"}'), "qwen3vl8b", quant="bf16")
+        self.assertEqual([getattr(tf, n).calls for n in self.ALL], [1, 0, 0])
+
+    def test_frees_cache_before_picking_batch(self):
+        """先把量化剩下的缓存还给显卡，再看还剩多少显存、一次跑几张"""
+        order = []
+        torch, tf = mock.MagicMock(), mock.MagicMock()
+        torch.cuda.is_available.return_value = True
+        torch.cuda.empty_cache.side_effect = lambda: order.append("empty")
+        model = tf.AutoModelForImageTextToText.from_pretrained.return_value
+        model.generation_config.eos_token_id = 1
+        tok = tf.AutoProcessor.from_pretrained.return_value.tokenizer
+        tok.eos_token_id, tok.get_vocab.return_value = 2, {}
+        with mock.patch.dict(sys.modules, {"torch": torch, "transformers": tf}), mock.patch.object(vcw, "log"), \
+                mock.patch.object(vcw, "pick_batch", side_effect=lambda w: order.append("pick") or 3):
+            v = vcw.VLM(self._dir('{"model_type": "qwen3_5"}'), "toriigate", quant="bf16")
+        self.assertEqual((order, v.bs), (["empty", "pick"], 3))
+
+    def test_8bit_warning_is_silenced(self):
+        import logging
+        self.assertFalse(logging.getLogger("bitsandbytes.autograd._functions").isEnabledFor(logging.WARNING))
+        self.assertTrue(logging.getLogger("bitsandbytes.autograd._functions").isEnabledFor(logging.ERROR))
+
+
+# ============================================================
 # 服务：假的模型进程
 # ============================================================
 FAKE_WORKER = r'''
@@ -459,6 +537,17 @@ class ServiceTest(Tmp):
         with self.cond:
             self.events.append((event, kw))
             self.cond.notify_all()
+
+    def test_model_process_env(self):
+        """模型进程离线运行，并且关掉 transformers 的 Hub 内核（离线时拿不到会加载失败），用户自己设成打开也不行"""
+        with mock.patch.dict(os.environ, {"USE_HUB_KERNELS": "YES"}), mock.patch.object(vcs.subprocess, "Popen") as po:
+            po.return_value.stdout = []
+            try:
+                self.svc._start_proc(sys.executable)
+            finally:
+                self.svc.proc = None
+        env = po.call_args.kwargs["env"]
+        self.assertEqual([env[k] for k in ("USE_HUB_KERNELS", "HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")], ["0", "1", "1"])
 
     def wait_for(self, event, timeout=20):
         end = time.time() + timeout
