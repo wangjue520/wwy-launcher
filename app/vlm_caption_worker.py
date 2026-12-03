@@ -21,6 +21,7 @@
 所以取消走文件。
 """
 import json
+import logging
 import os
 import sys
 import threading
@@ -33,6 +34,8 @@ for _s in (sys.stdout, sys.stderr):
     except Exception:
         pass
 warnings.filterwarnings("ignore", message=r".*MatMul8bitLt.*")
+# 新版 bitsandbytes 这句改用 logging 打了，上一行拦不住：8bit 每一层每一步都打一行，几分钟就几万行
+logging.getLogger("bitsandbytes").setLevel(logging.ERROR)
 
 MAX_PIXELS = 1024 * 1024
 _out_lock = threading.Lock()
@@ -110,6 +113,26 @@ def pick_batch(want):
     return bs
 
 
+def model_class(transformers, d):
+    """
+    按 config.json 里的 model_type 挑加载用的类：LLaVA（JoyCaption）用 LLaVA 的，其余用通用的。
+    不能失败了就挨个换类硬试：拿 LLaVA 的类去读 ToriiGate / Qwen3-VL，会照 LLaVA 的默认配置搭出一个
+    一百多亿参数的随机模型，占满显存；报错里还多出一行不相干的话，盖住真正的原因。
+    """
+    try:
+        with open(os.path.join(d, "config.json"), encoding="utf-8") as f:
+            mt = str(json.load(f).get("model_type") or "")
+    except (OSError, ValueError) as e:
+        raise RuntimeError(f"读不了模型的 config.json（模型可能没下全）：{e}")
+    names = (("LlavaForConditionalGeneration",) if mt == "llava"
+             else ("AutoModelForImageTextToText", "AutoModelForVision2Seq"))   # 后一个是老版本 transformers 的名字
+    for n in names:
+        cls = getattr(transformers, n, None)
+        if cls is not None:
+            return cls
+    raise RuntimeError(f"这个环境的 transformers（{getattr(transformers, '__version__', '?')}）太旧，没有 {names[0]}")
+
+
 class VLM:
     def __init__(self, d, key, quant="auto", size_gb=17, batch=0):
         import torch
@@ -131,18 +154,7 @@ class VLM:
                                          else BitsAndBytesConfig(load_in_8bit=True))
         self.quant = q
         log("加载模型到显卡…")
-        model, errs = None, []
-        for cls_name in ("AutoModelForImageTextToText", "AutoModelForVision2Seq", "LlavaForConditionalGeneration"):
-            cls = getattr(transformers, cls_name, None)
-            if cls is None:
-                continue
-            try:
-                model = cls.from_pretrained(d, **kw)
-                break
-            except Exception as e:
-                errs.append(f"{cls_name}: {e}")
-        if model is None:
-            raise RuntimeError("模型加载失败：\n" + "\n".join(errs))
+        model = model_class(transformers, d).from_pretrained(d, **kw)
         self.model = model.eval()
         pkw = {"min_pixels": 256 * 32 * 32, "max_pixels": 1024 * 1024} if key == "toriigate" else {}
         self.proc = AutoProcessor.from_pretrained(d, **pkw)
@@ -160,6 +172,8 @@ class VLM:
         if tok.pad_token is None:
             tok.pad_token = tok.eos_token
         self.pad = tok.pad_token_id
+        # 加载 / 量化时占过的缓存还给显卡：不还的话 8GB 卡上看着一点不剩，生成时会借系统内存，慢到像卡死
+        torch.cuda.empty_cache()
         self.bs = pick_batch(batch)
 
     def prompt(self, system, user):
