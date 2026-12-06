@@ -192,6 +192,9 @@
       const target = $("#deploy-target").value.trim();
       const branch = $("#deploy-branch").value;
       const usePortable = $("#deploy-portable").checked;
+      // 这个目录上次是按整合包部署的、还没装完（失败 / 取消过）：先问要不要接着按整合包装。
+      // 这个按钮本身走的是普通部署，不会还原整合包的版本和插件，装出来是一份「原版」
+      if (target && App.resumePack && (await App.resumePack(target, usePortable)) === "handled") return;
       if (branch === TRAINER) { await startTrainer(target); return; }
 
       let pre;

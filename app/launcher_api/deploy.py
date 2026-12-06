@@ -1041,6 +1041,15 @@ def _deploy_run_cmd_raw(self, program, args, cwd, log, env=None, timeout=None):
     return proc.wait()
 
 
+def _port_listening(port, timeout=0.3):
+    """本机这个端口现在有没有程序在听"""
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
 def _deploy_run_webui_until_ready(self, target, log, env, timeout=5400):
     """
     首次运行 webui.bat：装依赖（建 venv 或直接装进便携 Python，取决于
@@ -1060,6 +1069,18 @@ def _deploy_run_webui_until_ready(self, target, log, env, timeout=5400):
     """
     program = "cmd.exe" if os.name == "nt" else "sh"
     args = ["/c", "webui.bat"] if os.name == "nt" else ["webui.sh"]
+    # 端口兜底要探的端口：配置里指定的那个，没配就是 7860-7869。
+    # 启动之前就已经有程序在听的端口不能算——那是用户开着的另一个 WebUI / 别的网页程序
+    # （新 WebUI 会自动顺延到下一个空闲端口）。以前不排除：这边刚打印出第一行、依赖一个都
+    # 没装，就探到「7860 能访问」判成验证通过，把正在装依赖的进程停掉收尾，
+    # 装出来的环境是空的（表现为第一次启动又从头装一遍，或者按整合包部署后缺包）。
+    cfg_port = str(self._deploy_cfg.get("port", "")).strip()
+    probe_ports = [int(cfg_port)] if cfg_port.isdigit() else list(range(7860, 7870))
+    taken = [p for p in probe_ports if _port_listening(p)]
+    if taken:
+        probe_ports = [p for p in probe_ports if p not in taken]
+        log(f"[部署] 端口 {'、'.join(str(p) for p in taken)} 已经有别的程序在用"
+            "（比如正开着的另一个 WebUI），验证时不看这些端口\n")
     log(f"\n[部署] 执行: {program} {' '.join(args)}  (工作目录: {target})\n\n")
     try:
         self._deploy_proc = subprocess.Popen(
@@ -1095,9 +1116,7 @@ def _deploy_run_webui_until_ready(self, target, log, env, timeout=5400):
     threading.Thread(target=_reader, daemon=True, name="deploy-webui-reader").start()
     # 端口兜底（跟 _launch_port_watcher 同一思路）：输出被重定向时靠
     # TCP 探测判定就绪。必须至少先见过一行输出再探，否则可能连上的
-    # 是上一次没退干净的残留服务。探的配置端口，没配就探 7860-7869。
-    cfg_port = str(self._deploy_cfg.get("port", "")).strip()
-    probe_ports = [int(cfg_port)] if cfg_port.isdigit() else list(range(7860, 7870))
+    # 是上一次没退干净的残留服务。探的端口见上面的 probe_ports。
     tail = ""
     ready = False
     saw_output = False

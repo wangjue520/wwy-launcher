@@ -40,6 +40,66 @@ class PackCancelled(Exception):
     pass
 
 
+# ================================================================ 没装完的整合包（失败 / 取消后接着装）
+# 按整合包部署中途失败（下载断了、装依赖报错）或被取消时，用户会回到部署页重新点「开始部署」。
+# 那个按钮走的是普通部署：程序本体能装完，但整合包的版本 / 插件 / pip 包一样都不会还原——
+# 装出来是一份「原版」，而且没有任何提示。所以开始时把「这个目录在按哪个整合包部署」记到磁盘，
+# 还原做完才划掉；再往同一个目录部署时界面先问一句要不要接着按整合包装。
+
+PENDING_FILE = os.path.join(cm.LAUNCHER_DIR, "launcher_data", "pack_pending.json")
+
+
+def _pending_key(target):
+    return os.path.normcase(os.path.abspath((target or "").strip().strip('"')))
+
+
+def _pending_load():
+    try:
+        with open(PENDING_FILE, "r", encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _pending_save(d):
+    try:
+        os.makedirs(os.path.dirname(PENDING_FILE), exist_ok=True)
+        tmp = PENDING_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, PENDING_FILE)
+    except OSError:
+        pass   # 记不下来只是失败后没有「接着装」的提示，不影响这次部署
+
+
+def remember_pending(target, path, rec, models):
+    if not (target or "").strip():
+        return
+    head = rec.get("head") or {}
+    d = _pending_load()
+    d[_pending_key(target)] = {"target": target, "path": os.path.abspath(path), "name": head.get("name") or "",
+                               "kind": head.get("kind") or "", "label": head.get("label") or "",
+                               "models": models or {}, "time": time.strftime("%Y-%m-%d %H:%M")}
+    _pending_save(d)
+
+
+def forget_pending(target):
+    d = _pending_load()
+    if d.pop(_pending_key(target), None) is not None:
+        _pending_save(d)
+
+
+def pending(target):
+    """这个目录上有没有没装完的整合包。整合包文件已经不在了的也返回（missing=True），让界面说清楚"""
+    if not (target or "").strip():
+        return None
+    e = _pending_load().get(_pending_key(target))
+    if not isinstance(e, dict) or not e.get("path"):
+        return None
+    return dict(e, missing=not os.path.isfile(e["path"]))
+
+
 # ================================================================ 公共小工具
 
 def _capture(args, cwd=None, env=None, timeout=300):
@@ -607,6 +667,7 @@ def start(api, path, target, model_choice, use_portable=True, gpu_backend=None, 
     if not r.get("ok"):
         api._deploy_pack = None
     else:
+        remember_pending(target, path, rec, model_choice)
         api._emit("deploy", "log", text=f"[整合包] 按整合包部署：{rec['head'].get('name')}（{path}）\n"
                                          "         先装好程序本体，收尾时再按整合包还原版本、插件和 pip 包\n")
     return r
@@ -678,6 +739,7 @@ def after_deploy(api, kind, root, log, env):
         _apply_torch(c, rec, report)
         c.check()
         _apply_plugins(c, rec.get("plugins") or [], zpath, report)
+        _apply_webui_locale(c, rec.get("plugins") or [], report)
         c.check()
     else:
         _apply_engines(c, rec.get("engines") or [], report)
@@ -692,6 +754,7 @@ def after_deploy(api, kind, root, log, env):
         c.check()
     if pack.get("models"):
         _apply_models(c, rec.get("models") or [], pack["models"], report)
+    forget_pending(root)   # 还原这一步走完了（个别插件 / 包没装上已记在报告里），不再算「没装完」
     _final_report(c, report)
 
 
@@ -971,6 +1034,49 @@ def _apply_plugins(c, plugins, zpath, report):
             comfy_nodes.fix_rgthree_compat(c.comfy_dir, lambda m: c.log(m.replace("[启动器]", "[整合包]")))
         except Exception:
             pass
+
+
+def _apply_webui_locale(c, plugins, report):
+    """
+    整合包里带着中文汉化插件 → 界面语言直接切成中文。
+    WebUI 的 config.json 不在整合包里，不切的话插件都装好了、打开却还是英文原版界面，
+    看起来像「整合包没装上」。用户自己选过语言的（localization 不是 None）不动。
+    """
+    if c.kind in ("comfyui", "lora_trainer") or not c.plugins_dir:
+        return
+    ok = {str(n).lower() for n in report.get("plugins_ok") or []}
+    for p in plugins:
+        folder = p.get("folder") or ""
+        if p.get("disabled") or folder.lower() not in ok or "localization-zh_cn" not in folder.lower():
+            continue
+        try:
+            names = [f[:-5] for f in os.listdir(os.path.join(c.plugins_dir, folder, "localizations"))
+                     if f.lower().endswith(".json")]
+        except OSError:
+            continue
+        name = "zh_CN" if "zh_CN" in names else (names[0] if len(names) == 1 else "")
+        if not name:
+            continue
+        path = os.path.join(c.root, "config.json")
+        data = {}
+        try:
+            if os.path.exists(path):
+                with open(path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+            if not isinstance(data, dict):
+                return
+            if str(data.get("localization") or "None") != "None":
+                return                      # 已经选过语言
+            data["localization"] = name
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=4, ensure_ascii=False)
+            os.replace(tmp, path)
+        except (OSError, ValueError):
+            return                          # config.json 读写不了就不碰，绝不拿空配置覆盖
+        c.log(f"[整合包] 整合包带了中文汉化，界面语言已切成中文（{name}）；"
+              "想用英文：WebUI 的 Settings → User Interface → Localization 选 None")
+        return
 
 
 def _same_repo(a, b):

@@ -253,9 +253,48 @@
     try {
       const res = await App.api.pack_deploy(path, picked.target, picked.models, portable, gpu.backend, gpu.gfx);
       if (res && res.ok === false) { App.toast(res.error || "部署没能开始", "error", 6000); return; }
+      // 部署页的安装目录跟过来：中途失败时提示的是「重新点击开始部署」，得让那个按钮对着同一个目录
+      if (!trainer && $("#deploy-target")) $("#deploy-target").value = picked.target;
       App.toast("开始按整合包部署，进度见本页下方和运行日志", "ok", 5000);
     } catch (e) { App.toast("部署没能开始：" + e.message, "error"); }
   }
+
+  /* 部署页点「开始部署」前调：这个目录上有按整合包部署到一半的记录时先问一句。
+     返回 "handled" = 这里已经处理了（接着按整合包部署，或者用户取消），部署页不用再往下走；"" = 照常普通部署 */
+  App.resumePack = async function (target, portable) {
+    let p = null;
+    try { const r = await App.api.pack_pending(target); p = r && r.pending; } catch (e) { return ""; }
+    if (!p) return "";
+    const name = p.name || "整合包";
+    if (p.missing) {
+      const v = await App.modal("整合包文件找不到了",
+        esc(`这个目录上次是按整合包「${name}」部署的，还没装完，但整合包文件已经不在原来的位置：\n${p.path}\n\n` +
+          "把文件放回去再点「开始部署」，可以接着按整合包装（插件、版本和原来一样）。\n" +
+          "改成普通部署的话，只装程序本体，不带整合包里的插件。"),
+        [{ id: "cancel", label: "先不部署", kind: "primary" }, { id: "plain", label: "改成普通部署" }]);
+      if (v !== "plain") return "handled";
+      try { await App.api.pack_forget(target); } catch (e) { console.error(e); }
+      return "";
+    }
+    const v = await App.modal("接着按整合包部署？",
+      esc(`这个目录上次是按整合包「${name}」部署的，还没装完（${p.time || "上次"}开始的）。\n\n` +
+        "继续按整合包部署：已经做完的步骤会跳过，最后照整合包装好插件、对齐版本。\n" +
+        "改成普通部署：只装程序本体，不带整合包里的插件，装出来是一份原版。"),
+      [{ id: "pack", label: "继续按整合包部署", kind: "primary" }, { id: "plain", label: "改成普通部署" }, { id: "cancel", label: "取消" }]);
+    if (v === "plain") {
+      try { await App.api.pack_forget(target); } catch (e) { console.error(e); }
+      return "";
+    }
+    if (v !== "pack") return "handled";
+    const gpu = App.deployGpu ? App.deployGpu() : { backend: "", gfx: "" };
+    if (p.kind !== "lora_trainer" && !(await precheck(target, p.kind, portable, gpu))) return "handled";
+    try {
+      const res = await App.api.pack_deploy(p.path, target, p.models || {}, portable, gpu.backend, gpu.gfx);
+      if (res && res.ok === false) App.toast(res.error || "部署没能开始", "error", 6000);
+      else App.toast("继续按整合包部署，进度见本页下方和运行日志", "ok", 5000);
+    } catch (e) { App.toast("部署没能开始：" + e.message, "error"); }
+    return "handled";
+  };
 
   /* 部署完成弹窗里带上整合包的还原结果（deploy.js 的完成弹窗来取） */
   let lastReport = null;
