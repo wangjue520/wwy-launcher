@@ -1,6 +1,19 @@
 {
   "entries": [
     {
+      "version": "3.2.013",
+      "count": 234,
+      "date": "2026-12-07",
+      "title": "修复按整合包部署装出原版、ADetailer 报找不到版本",
+      "items": [
+        "修复装依赖时报「Could not find a version that satisfies the requirement …（from versions: none）」：有的镜像站会拒绝新版 pip，启动和部署前会先试一下，被拒绝的自动换下一个源",
+        "修复电脑上已经开着别的 WebUI 时，部署几秒就显示完成、其实依赖没装",
+        "整合包部署中途失败或取消后，再往同一个目录部署会先问「继续按整合包部署 / 改成普通部署」，不会再悄悄装成原版",
+        "整合包带中文汉化插件时，装完直接是中文界面",
+        "整合包没带底模时会提示：先放一个底模再启动，否则 ADetailer 面板不显示、日志里报 IndexError"
+      ]
+    },
+    {
       "version": "3.2.011",
       "count": 232,
       "date": "2026-12-03",
