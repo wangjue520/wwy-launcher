@@ -341,6 +341,10 @@
           { key: "checkpoints", name: "waiNSFWIllustrious_v140.safetensors", size: 6938040682, civitai: "123", liblib: "u/v" },
           { key: "vae", name: "我自己的 vae.safetensors", size: 335304388 }] } }),
       pack_deploy: () => ok({ ok: false, error: "预览模式：未连接后端" }),
+      // 预览：安装目录里带「整合包」三个字就当作上次按整合包部署到一半（路径里带「丢了」= 整合包文件已经不在）
+      pack_pending: (target) => ok({ ok: true, pending: /整合包/.test(target || "") ? { target, name: "WWY-WebUI整合包", kind: "neo2",
+        label: "Forge Neo", path: "D:\\下载\\WWY-WebUI整合包.txt", models: {}, time: "2026-12-06 16:47", missing: /丢了/.test(target) } : null }),
+      pack_forget: () => ok({ ok: true }),
       deploy_precheck: () => ok({ ok: true, issues: [] }),
       models_categories: () => ok({ ok: true, root: "", categories: [
         { label: "Stable-diffusion", is_lora: false, path: "D:\\AI\\webui\\models\\Stable-diffusion（演示）" },

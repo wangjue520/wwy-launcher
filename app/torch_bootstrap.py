@@ -155,22 +155,33 @@ def _pip_install_local(python_exe, wheel_paths, cfg, log):
     env["PIP_CONFIG_FILE"] = os.devnull
     env["PIP_RETRIES"] = "5"
     env["PIP_TIMEOUT"] = "60"
+    # 依赖从哪个源补：要走镜像时按测速顺序挨个试（跳过拒绝这个环境 pip 的镜像），最后官方源兜底。
+    # 以前写死清华、失败不换源：清华把这个 pip / Python 组合封掉（403）之后，这里必报
+    # 「Could not find a version that satisfies the requirement filelock」，3GB 的 torch 白下，
+    # 还得让 Forge 自己再下一遍
+    indexes = [("PyPI 官方", "")]
     try:
         import mirror_manager as mm
         if mm.resolve_mode(cfg):
-            env["PIP_INDEX_URL"] = mm.PYPI_MIRRORS[0][1]
+            indexes = mm.usable_pypi_mirrors(cfg, python_exe, lambda m: _log(log, m.replace("[启动器] ", ""))) \
+                + indexes
     except Exception:
         pass
-    r = subprocess.run(
-        [python_exe, "-m", "pip", "install", *wheel_paths],
-        capture_output=True, timeout=1800, env=env,
-        creationflags=0x08000000 if os.name == "nt" else 0)
-    out = (r.stdout or b"").decode("utf-8", errors="replace")
-    tail = (r.stderr or b"").decode("utf-8", errors="replace")
-    if r.returncode != 0:
-        _log(log, f"本地安装失败（退出码 {r.returncode}）：\n{tail[-800:] or out[-800:]}")
-        return False
-    return True
+    for i, (name, url) in enumerate(indexes):
+        e = dict(env)
+        if url:
+            e["PIP_INDEX_URL"] = url
+        r = subprocess.run(
+            [python_exe, "-m", "pip", "install", *wheel_paths],
+            capture_output=True, timeout=1800, env=e,
+            creationflags=0x08000000 if os.name == "nt" else 0)
+        if r.returncode == 0:
+            return True
+        out = (r.stdout or b"").decode("utf-8", errors="replace")
+        tail = (r.stderr or b"").decode("utf-8", errors="replace")
+        more = "，换下一个源重试" if i + 1 < len(indexes) else ""
+        _log(log, f"本地安装失败（依赖从 {name} 取，退出码 {r.returncode}）{more}：\n{tail[-800:] or out[-800:]}")
+    return False
 
 
 def index_bases(cfg, tag):

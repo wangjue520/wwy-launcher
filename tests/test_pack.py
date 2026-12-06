@@ -347,6 +347,107 @@ class StartGuardTest(unittest.TestCase):
         api._emit.assert_not_called()
 
 
+class PendingTest(unittest.TestCase):
+    """按整合包部署到一半（失败 / 取消）要记得住：重新点「开始部署」走的是普通部署，不记的话整合包的插件就没了"""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.p = mock.patch.object(pm, "PENDING_FILE", os.path.join(self.d, "launcher_data", "pack_pending.json"))
+        self.p.start()
+        self.recipe = os.path.join(self.d, "包.txt")
+        with open(self.recipe, "w", encoding="utf-8") as f:
+            f.write("x")
+        self.rec = {"head": {"kind": "neo2", "name": "测试包", "label": "Forge Neo"}}
+
+    def tearDown(self):
+        self.p.stop()
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def test_remember_pending_forget(self):
+        target = os.path.join(self.d, "WebUI")
+        self.assertIsNone(pm.pending(target))
+        pm.remember_pending(target, self.recipe, self.rec, {"a/b": "hf"})
+        e = pm.pending(target + os.sep)            # 末尾多个斜杠、大小写不同都是同一个目录
+        self.assertEqual((e["name"], e["kind"], e["models"], e["missing"]), ("测试包", "neo2", {"a/b": "hf"}, False))
+        self.assertIsNone(pm.pending(os.path.join(self.d, "别的目录")))
+        os.remove(self.recipe)
+        self.assertTrue(pm.pending(target)["missing"])   # 整合包文件被删 / 挪走了：还是要告诉用户，不能悄悄变成普通部署
+        pm.forget_pending(target)
+        self.assertIsNone(pm.pending(target))
+
+    def test_broken_file_is_ignored(self):
+        os.makedirs(os.path.dirname(pm.PENDING_FILE))
+        with open(pm.PENDING_FILE, "w", encoding="utf-8") as f:
+            f.write("{坏的")
+        self.assertIsNone(pm.pending("D:/x"))
+        pm.remember_pending("D:/x", self.recipe, self.rec, {})
+        self.assertEqual(pm.pending("D:/x")["name"], "测试包")
+
+    def test_start_remembers_only_when_deploy_started(self):
+        target = os.path.join(self.d, "WebUI")
+        for ok in (False, True):
+            api = mock.Mock()
+            api._deploy_running = False
+            wa = mock.Mock()
+            wa._api_deploy_start.return_value = {"ok": ok}
+            with mock.patch.object(pm, "_wa", return_value=wa):
+                with mock.patch.object(pm.pr, "read_source", return_value=(self.rec, None)):
+                    pm.start(api, self.recipe, target, {})
+            self.assertEqual(pm.pending(target) is not None, ok)
+
+
+class WebuiLocaleTest(unittest.TestCase):
+    """整合包带中文汉化插件时，装完界面直接是中文（config.json 不在整合包里）"""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.folder = "stable-diffusion-webui-localization-zh_CN"
+        loc = os.path.join(self.d, "extensions", self.folder, "localizations")
+        os.makedirs(loc)
+        with open(os.path.join(loc, "zh_CN.json"), "w", encoding="utf-8") as f:
+            f.write("{}")
+        self.logs = []
+        self.c = mock.Mock(kind="neo2", root=self.d, plugins_dir=os.path.join(self.d, "extensions"),
+                           log=self.logs.append)
+        self.plugins = [{"folder": self.folder, "git": "x"}, {"folder": "ADetailer-Neo", "git": "y"}]
+        self.cfg = os.path.join(self.d, "config.json")
+
+    def tearDown(self):
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def _read(self):
+        with open(self.cfg, "r", encoding="utf-8") as f:
+            return __import__("json").load(f)
+
+    def test_sets_zh_cn_and_keeps_other_settings(self):
+        with open(self.cfg, "w", encoding="utf-8") as f:
+            f.write('{"localization": "None", "samples_save": false}')
+        pm._apply_webui_locale(self.c, self.plugins, {"plugins_ok": [self.folder, "ADetailer-Neo"]})
+        self.assertEqual(self._read(), {"localization": "zh_CN", "samples_save": False})
+        self.assertTrue(self.logs)
+
+    def test_creates_config_when_missing(self):
+        pm._apply_webui_locale(self.c, self.plugins, {"plugins_ok": [self.folder]})
+        self.assertEqual(self._read(), {"localization": "zh_CN"})
+
+    def test_leaves_alone(self):
+        # 汉化插件没装上 / 原来是停用的 / 用户自己选过语言 / config.json 是坏的 / ComfyUI：都不动
+        pm._apply_webui_locale(self.c, self.plugins, {"plugins_ok": ["ADetailer-Neo"]})
+        self.assertFalse(os.path.exists(self.cfg))
+        pm._apply_webui_locale(self.c, [dict(self.plugins[0], disabled=True)], {"plugins_ok": [self.folder]})
+        self.assertFalse(os.path.exists(self.cfg))
+        self.c.kind = "comfyui"
+        pm._apply_webui_locale(self.c, self.plugins, {"plugins_ok": [self.folder]})
+        self.assertFalse(os.path.exists(self.cfg))
+        self.c.kind = "neo2"
+        for text in ('{"localization": "ja_JP"}', "{坏的"):
+            with open(self.cfg, "w", encoding="utf-8") as f:
+                f.write(text)
+            pm._apply_webui_locale(self.c, self.plugins, {"plugins_ok": [self.folder]})
+            with open(self.cfg, "r", encoding="utf-8") as f:
+                self.assertEqual(f.read(), text)
+
+
 class SkipBridgeTest(unittest.TestCase):
     def test_bridge_skipped_for_webui_and_comfy(self):
         # 启动器自己放的桥接插件：ComfyUI 和 WebUI 都不进整合包（WebUI 以前没跳过，整合包被迫变成 .zip）

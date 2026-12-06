@@ -60,6 +60,20 @@ def _api_pack_deploy(self, path, target, models=None, use_portable=True, gpu_bac
         return {"ok": False, "error": f"部署没能开始：{e}"}
 
 
+def _api_pack_pending(self, target):
+    """这个安装目录上有没有「按整合包部署到一半」的记录（部署页点「开始部署」前先问）"""
+    try:
+        return {"ok": True, "pending": pm.pending(target)}
+    except Exception as e:
+        return {"ok": False, "error": str(e), "pending": None}
+
+
+def _api_pack_forget(self, target):
+    """用户选了「改成普通部署」：划掉这个目录的整合包记录"""
+    pm.forget_pending(target)
+    return {"ok": True}
+
+
 # 挂到 LauncherApi 上的方法：前端的 window.pywebview.api.<名字> → 这里的函数（launcher_api/__init__.py 统一挂）
 API = {
     "pack_sources": _api_pack_sources,
@@ -69,4 +83,6 @@ API = {
     "pack_choose_file": _api_pack_choose_file,
     "pack_load": _api_pack_load,
     "pack_deploy": _api_pack_deploy,
+    "pack_pending": _api_pack_pending,
+    "pack_forget": _api_pack_forget,
 }

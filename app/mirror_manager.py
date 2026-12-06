@@ -309,6 +309,98 @@ def fastest_pypi_index(cfg):
     return PYPI_MIRRORS[pypi_mirror_order(cfg)[0]][1]
 
 
+# ------------------------------------------------------------
+# 镜像肯不肯给「这个环境的 pip」用
+# ------------------------------------------------------------
+# 测速只下一个 wheel 文件，用的是启动器自己的请求头；pip 访问索引页时带的是它自己的
+# User-Agent（里面有 pip 版本、Python 版本）。镜像站会按这个请求头封特定组合——
+# 2026-12 实测清华 / 北外对「Python 3.13.18 + pip 26.3」（正是部署 Forge Neo 用的便携环境）
+# 一律返回 403，同一台电脑换个 pip 版本就正常。被封时 pip 的报错是
+#   ERROR: Could not find a version that satisfies the requirement xxx (from versions: none)
+# 看起来像「这个版本不存在」，实际是整个源用不了：WebUI 自己装依赖、ADetailer 装 ultralytics
+# 都会这样失败。所以给 WebUI / ComfyUI 注入 PIP_INDEX_URL 之前，先用目标环境 pip 的请求头
+# 试一下索引页，被拒绝的源跳过，换测速排名里的下一个。
+# 只认明确的拒绝（401 / 403）；超时、断网一律当「不知道」，照旧按测速排名用——
+# 不能因为这次探测没连上就把最快的源换掉。
+
+PIP_CHECK_TTL = 600            # 结果记 10 分钟：一次启动会构造好几次环境变量
+_PIP_CHECK_PROJECT = "pip"     # 各镜像都有的包，只看状态码不读页面
+_PIP_CHECK_TIMEOUT = (4, 6)
+_pip_ua_cache = {}             # python 路径 → (时间, User-Agent)
+_pip_refused_cache = {}        # (索引地址, User-Agent) → (时间, 是否被拒绝)
+_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+
+
+def pip_user_agent(python_exe):
+    """这个 Python 环境里 pip 访问索引时带的 User-Agent；拿不到返回空串"""
+    python_exe = (python_exe or "").strip().strip('"')
+    if not python_exe or not os.path.isfile(python_exe):
+        return ""
+    hit = _pip_ua_cache.get(python_exe)
+    if hit and time.time() - hit[0] < PIP_CHECK_TTL:
+        return hit[1]
+    ua = ""
+    try:
+        import subprocess
+        r = subprocess.run(
+            [python_exe, "-s", "-c",
+             "from pip._internal.network.session import user_agent; print(user_agent())"],
+            capture_output=True, timeout=30, stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW,
+            env={k: v for k, v in os.environ.items() if k.upper() not in ("PYTHONHOME", "PYTHONPATH")})
+        if r.returncode == 0:
+            ua = (r.stdout or b"").decode("utf-8", "replace").strip().splitlines()[-1].strip()
+    except Exception:
+        ua = ""
+    if not ua.startswith("pip/"):
+        ua = ""
+    _pip_ua_cache[python_exe] = (time.time(), ua)
+    return ua
+
+
+def pip_index_refused(index_url, user_agent):
+    """这个索引明确拒绝带这个请求头的 pip（401 / 403）返回 True；正常、超时、断网都返回 False"""
+    key = (index_url, user_agent)
+    hit = _pip_refused_cache.get(key)
+    if hit and time.time() - hit[0] < PIP_CHECK_TTL:
+        return hit[1]
+    refused = False
+    try:
+        r = requests.get(index_url.rstrip("/") + f"/{_PIP_CHECK_PROJECT}/", stream=True,
+                         timeout=_PIP_CHECK_TIMEOUT,
+                         headers={"User-Agent": user_agent,
+                                  "Accept": "application/vnd.pypi.simple.v1+json, "
+                                            "application/vnd.pypi.simple.v1+html; q=0.1, text/html; q=0.01"})
+        refused = r.status_code in (401, 403)
+        r.close()
+    except requests.RequestException:
+        refused = False
+    _pip_refused_cache[key] = (time.time(), refused)
+    return refused
+
+
+def usable_pypi_mirrors(cfg, python_exe=None, log_cb=None, limit=None):
+    """
+    [(名字, 索引地址)]：按测速从快到慢、去掉拒绝这个环境 pip 的镜像。
+    python_exe 不给 / 拿不到 pip 的请求头时不做检查，原样返回测速顺序。
+    limit：只要前几个（找到就不再往后试，少联网几次）。
+    """
+    order = [PYPI_MIRRORS[i] for i in pypi_mirror_order(cfg)] if cfg is not None else list(PYPI_MIRRORS)
+    ua = pip_user_agent(python_exe) if python_exe else ""
+    if not ua:
+        return order
+    out = []
+    for name, url in order:
+        if pip_index_refused(url, ua):
+            if log_cb:
+                log_cb(f"[启动器] {name} 镜像拒绝这个环境的 pip 访问（HTTP 403，镜像站按 pip / Python 版本拦的），"
+                       "这次不用它，换下一个源")
+            continue
+        out.append((name, url))
+        if limit and len(out) >= limit:
+            break
+    return out
+
+
 def github_proxy_order(cfg):
     """GITHUB_PROXIES 的下标，按测速从快到慢（没测过就是原顺序）"""
     return [GITHUB_PROXIES.index(p) for p in _order_by_rank(list(GITHUB_PROXIES), speed_rank(cfg, "github"))]
@@ -408,7 +500,7 @@ def forge_torch_mirror_index(root_dir, cfg=None):
     return f"{base}/{tag}"
 
 
-def pip_env_overrides(use_mirror, cfg=None):
+def pip_env_overrides(use_mirror, cfg=None, python_exe=None, log_cb=None):
     """
     生成注入给 webui.bat 子进程的环境变量，让 Forge 内部自己调用的 pip
     也走镜像——这是最关键的一环：torch 等几个 GB 的包是 Forge 的 launch.py
@@ -420,9 +512,15 @@ def pip_env_overrides(use_mirror, cfg=None):
     """
     if not use_mirror:
         return {}
-    index = fastest_pypi_index(cfg) if cfg is not None else PYPI_MIRRORS[0][1]
-    return {
-        "PIP_INDEX_URL": index,
+    out = {}
+    # python_exe = 实际跑 pip 的那个解释器：给了就先确认镜像肯让它用（见 usable_pypi_mirrors），
+    # 国内镜像全都拒绝时不设 PIP_INDEX_URL，回到官方源
+    usable = usable_pypi_mirrors(cfg, python_exe, log_cb, limit=1)
+    if usable:
+        out["PIP_INDEX_URL"] = usable[0][1]
+    elif log_cb:
+        log_cb("[启动器] 国内 PyPI 镜像都拒绝这个环境的 pip，这次依赖从官方源装（会慢一些）")
+    out.update({
         # 断点续传和超时放宽，2GB 级别的包在国内网络下很容易触发默认超时
         "PIP_RETRIES": "5",
         "PIP_TIMEOUT": "60",
@@ -430,4 +528,5 @@ def pip_env_overrides(use_mirror, cfg=None):
         # 来源），注入空配置文件让 pip 只受我们显式注入的变量影响。需要自定义
         # pip.ini 的高级用户可以在界面上选「总是用原站」，本函数不会被调用。
         "PIP_CONFIG_FILE": os.devnull,
-    }
+    })
+    return out

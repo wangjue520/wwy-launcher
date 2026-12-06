@@ -1048,7 +1048,14 @@ def build_launch_env_overrides(cfg, root_dir, notes=None):
     try:
         import mirror_manager as mm
         if mm.resolve_mode(cfg):
-            overrides.update(mm.pip_env_overrides(True, cfg))
+            # 实际跑 pip 的解释器：不建 venv 时就是 %PYTHON%，建了 venv 是 venv 里那个（pip 版本可能不同）
+            pip_py = (overrides.get("PYTHON") or "").strip('"')
+            if overrides.get("VENV_DIR") != "-":
+                venv_py = os.path.join(root_dir, "venv", "Scripts", "python.exe")
+                if os.path.isfile(venv_py):
+                    pip_py = venv_py
+            overrides.update(mm.pip_env_overrides(
+                True, cfg, pip_py, notes.append if notes is not None else None))
             # HuggingFace 模型下载也要走镜像——否则部署成功后的首次运行
             # 才撞墙（CLIP/VAE/模型下载超时），体验最差
             overrides["HF_ENDPOINT"] = mm.HF_MIRROR
@@ -1500,7 +1507,7 @@ def build_comfy_env(cfg, root_dir):
     try:
         import mirror_manager as mm
         if mm.resolve_mode(cfg):
-            env.update(mm.pip_env_overrides(True, cfg))
+            env.update(mm.pip_env_overrides(True, cfg, comfy_python(cfg, root_dir)))
             env["HF_ENDPOINT"] = mm.HF_MIRROR
     except Exception:
         pass
