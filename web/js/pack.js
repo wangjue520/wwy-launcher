@@ -325,6 +325,7 @@
       if (bad.length) parts.push(`没下好 ${bad.length} 个：` + bad.map((x) => x[0]).join("、"));
       out.push("底模：" + (parts.join("，") || "没有要下的"));
     }
+    if (r.no_checkpoint) out.push("还没有底模：先放一个底模（或到「模型下载」页下载）再启动。没有底模时 ADetailer 面板不显示、日志里会报 IndexError，放进底模重启就正常");
     return "\n\n整合包还原结果：\n" + out.map((x) => (x.startsWith("    ") ? x : "· " + x)).join("\n");
   };
 

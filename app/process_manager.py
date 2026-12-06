@@ -979,6 +979,13 @@ class InstanceRunner:
         env_overrides = cm.build_launch_env_overrides(cfg, root, notes)
         for n in notes:
             log(n + "\n")
+        try:
+            import adetailer_models as adm
+            hint = adm.no_checkpoint_hint(root, args_str)
+            if hint:
+                log(hint + "\n")
+        except Exception:
+            pass
         log(f"[启动器] 正在启动 {WEBUI_ENTRY_SCRIPT} ...\n")
         log(f"[启动器] COMMANDLINE_ARGS = {args_str}\n")
         for k, v in env_overrides.items():

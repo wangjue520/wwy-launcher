@@ -33,6 +33,12 @@ Windows 桌面程序（pywebview），代码在启动器目录的 `app/`（Pytho
 - 「Unable to connect to proxy / ProxyError / Tunnel connection failed」= 配的代理端口没开（梯子没开 / 端口变了 / 系统代理残留）。
   启动器自己的请求会自动换路（net_guard），子进程不会
 - ADetailer 的模型启动器会提前下载（adetailer_models），日志里有对应提示
+- pip 报「Could not find a version that satisfies the requirement xxx (from versions: none)」/「No matching distribution found」，
+  而那个版本明明存在：多半是当前 PyPI 镜像拒绝了这个环境的 pip（镜像站按 pip / Python 版本返回 403，2026-12 清华对
+  Python 3.13.18 + pip 26.3 就是这样），不是版本号写错。启动器 3.2.012 起启动前会自动跳过拒绝的镜像；
+  老版本可以在「启动器设置」里把镜像改成「总是使用官方源」或重新测速
+- ADetailer-Neo 报「Error calling: …adetailer.py/ui … IndexError: list index out of range」（ui.py 取 checkpoints_list[0]）=
+  WebUI 里一个底模都没有，不是插件装坏了：放进底模（models\Stable-diffusion）重启 WebUI，ADetailer 面板就出来了
 
 ## Forge 系 WebUI
 - 分支 webui_branch：neo2 = Forge Neo（Haoming02/sd-webui-forge-classic 的 neo 分支，新参数体系，和 ComfyUI 同名：

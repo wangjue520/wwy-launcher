@@ -184,5 +184,45 @@ class DownloadOneTest(_Root):
             self.assertFalse(adm.download_one(self.ad, {"name": "x.pt", "size": 1}, [("https://a/1", None)], self.log))
 
 
+class NoCheckpointHintTest(_Root):
+    """没有底模时 ADetailer-Neo 画界面会抛 IndexError、面板不显示：启动前先把原因说清楚"""
+
+    def _ckpt(self, *parts):
+        p = os.path.join(self.root, *parts)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        open(p, "wb").close()
+        return p
+
+    def test_hint_when_no_checkpoint(self):
+        os.makedirs(os.path.join(self.root, "models", "Stable-diffusion"))
+        self._ckpt("models", "Stable-diffusion", "Put Checkpoint here.txt")
+        self._ckpt("models", "Stable-diffusion", "only.vae.safetensors")     # VAE 不算底模
+        hint = adm.no_checkpoint_hint(self.root, "--device-id 0")
+        self.assertIn("IndexError", hint)
+        self.assertIn("底模", hint)
+
+    def test_no_hint_when_checkpoint_exists(self):
+        self._ckpt("models", "Stable-diffusion", "sub", "anima.safetensors")   # 子文件夹里的也算
+        self.assertEqual(adm.no_checkpoint_hint(self.root, ""), "")
+
+    def test_checkpoint_in_library_dir(self):
+        lib = os.path.join(self.root, "模型 库", "checkpoints")
+        self._ckpt("模型 库", "checkpoints", "x.gguf")
+        empty = os.path.join(self.root, "空的")
+        os.makedirs(empty)
+        self.assertEqual(adm.no_checkpoint_hint(self.root, f'--ckpt-dirs "{lib}" --lora-dirs "{empty}"'), "")
+        self.assertEqual(adm.no_checkpoint_hint(self.root, f'--ckpt-dir="{lib}"'), "")
+        self.assertTrue(adm.no_checkpoint_hint(self.root, f'--ckpt-dirs "{empty}"'))
+
+    def test_no_hint_when_unsure_or_no_adetailer(self):
+        # 底模位置可能被改到别处：没把握就不提示
+        self.assertEqual(adm.no_checkpoint_hint(self.root, "--models-dir D:/models"), "")
+        self.assertEqual(adm.no_checkpoint_hint(self.root, '--ckpt "D:/a.safetensors"'), "")
+        # 没装 ADetailer-Neo / 被停用：不提示
+        with open(os.path.join(self.root, "config.json"), "w", encoding="utf-8") as f:
+            json.dump({"disabled_extensions": ["ADetailer-Neo"]}, f)
+        self.assertEqual(adm.no_checkpoint_hint(self.root, ""), "")
+
+
 if __name__ == "__main__":
     unittest.main()

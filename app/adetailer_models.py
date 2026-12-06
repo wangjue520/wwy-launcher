@@ -135,6 +135,52 @@ def sources(f, use_hf_mirror, use_gh_mirror, github_proxies=()):
     return mirror + f["official"] if first_mirror else f["official"] + mirror
 
 
+# ADetailer-Neo 画界面时直接取「第一个底模」（lib_adetailer/ui.py：checkpoints_list[0]），
+# WebUI 一个底模都没有时这里抛 IndexError: list index out of range，文生图 / 图生图里
+# 整个 ADetailer 面板都不显示。刚按 txt 整合包部署好的实例正是这样（整合包不带底模），
+# 看起来像「插件装坏了 / 版本不对」。启动前检查一下，提前把原因说清楚。
+_CKPT_EXTS = (".ckpt", ".safetensors", ".gguf")           # 和 Forge 的 sd_models.list_models 一致
+_CKPT_SKIP = (".vae.ckpt", ".vae.safetensors")
+# --ckpt-dirs "D:\\带 空格\\目录" / --ckpt-dir=D:\\x：引号里的或不带空格的一段
+_CKPT_DIR_RE = re.compile(r'(?:^|\s)--ckpt-dirs?(?:=|\s+)(?:"([^"]*)"|(\S+))')
+# 底模可能在别处（单独指定的文件、整个模型目录换了位置）：没把握就不提示
+_CKPT_UNSURE_RE = re.compile(r"(?:^|\s)--(?:ckpt|models-dir|data-dir|model-ref)(?:=|\s|$)")
+
+
+def _has_checkpoint(d):
+    try:
+        for _dirpath, _dirs, files in os.walk(d, followlinks=True):
+            for f in files:
+                low = f.lower()
+                if low.endswith(_CKPT_EXTS) and not low.endswith(_CKPT_SKIP):
+                    return True
+    except OSError:
+        return True      # 读不了的目录当作有，宁可不提示
+    return False
+
+
+def no_checkpoint_hint(root, args_str=""):
+    """装着 ADetailer-Neo、而 WebUI 一个底模都读不到时返回一段提示，否则返回空串"""
+    try:
+        if not find_neo(root):
+            return ""
+        args_str = args_str or ""
+        if _CKPT_UNSURE_RE.search(args_str):
+            return ""
+        dirs = [os.path.join(root, "models", "Stable-diffusion")]
+        for m in _CKPT_DIR_RE.finditer(args_str):
+            val = m.group(1) if m.group(1) is not None else m.group(2)
+            if val:
+                dirs.append(val)
+        if any(os.path.isdir(d) and _has_checkpoint(d) for d in dirs):
+            return ""
+    except Exception:
+        return ""
+    return ("[启动器] 提示：这个 WebUI 还没有底模（models\\Stable-diffusion 里是空的）。ADetailer 在没有底模时"
+            "面板不会显示，下面日志里会出现一段 ADetailer 的 IndexError: list index out of range——"
+            "不是插件装坏了，放进一个底模（或到「模型下载」页下一个）再重启 WebUI 就好")
+
+
 def prepare(root, cfg, log):
     """
     启动 WebUI 前调用。返回这次要追加的启动参数（"" 或 "--ad-no-huggingface"）。

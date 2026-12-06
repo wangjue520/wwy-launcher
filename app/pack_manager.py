@@ -755,6 +755,14 @@ def after_deploy(api, kind, root, log, env):
     if pack.get("models"):
         _apply_models(c, rec.get("models") or [], pack["models"], report)
     forget_pending(root)   # 还原这一步走完了（个别插件 / 包没装上已记在报告里），不再算「没装完」
+    if kind not in ("comfyui", "lora_trainer"):
+        # 整合包不带底模时，装好的 ADetailer 面板不会显示（它画界面要取第一个底模）：完成时就说清楚
+        try:
+            import adetailer_models as adm
+            if adm.no_checkpoint_hint(root, cm.build_commandline_args(c.cfg, root)):
+                report["no_checkpoint"] = True
+        except Exception:
+            pass
     _final_report(c, report)
 
 
@@ -1400,6 +1408,9 @@ def _final_report(c, report):
           f"没下好 {len(report.get('models_failed') or [])} 个")
         for name, why in report.get("models_failed") or []:
             L(f"         · {name}：{why}")
+    if report.get("no_checkpoint"):
+        L("[整合包] 还没有底模：先放一个底模（models\\Stable-diffusion，或到「模型下载」页下载）再启动；"
+          "没有底模时 ADetailer 面板不显示、日志里会报 IndexError，放进底模重启就正常")
     report["kind"] = c.kind   # 完成弹窗按它说「插件」还是「训练引擎」
     c.api._emit("deploy", "pack_report", report=_jsonable(report))
 
