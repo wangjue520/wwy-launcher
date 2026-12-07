@@ -118,7 +118,7 @@ class Coordinator:
     # ---------------- 单个实例 ----------------
     def _m(self, inst):
         return self._mem.setdefault(inst["id"], {"base": None, "dirty": True, "vram": None, "exact": False,
-                                                 "warned": False, "no_bridge_since": None})
+                                                 "warned": False, "no_bridge_since": None, "held": False})
 
     def _bases(self, inst):
         m = self._m(inst)
@@ -247,12 +247,13 @@ class Coordinator:
             cap, cap_loaded, cap_busy = self._caption_state()
             if len(insts) + (1 if (cap_loaded or cap_busy) else 0) < 2:
                 self.last_states = {}
-                return []          # 只有一个会占显存的，没什么可让的
+                return self._unhold(insts)          # 只有一个会占显存的，没什么可让的
             states = {}
             for i in insts:
                 # 别的程序占着显存时，才让它在出图前等启动器放行（没人占就不用等，白白慢半拍）
                 hold = cap_loaded or any(self.holds(o) for o in insts if o["id"] != i["id"])
                 states[i["id"]] = self.probe(i, hold=hold)
+                self._m(i)["held"] = bool(hold) and bool(states[i["id"]].get("ok"))
                 self._warn_no_bridge(i, states[i["id"]])
             self.last_states = states
             working = [i for i in insts if states[i["id"]].get("busy") or states[i["id"]].get("waiting")]
@@ -282,6 +283,24 @@ class Coordinator:
                     self.go(i, states[i["id"]])
                     done.append(("go", i["id"]))
             return done
+
+    def _unhold(self, insts):
+        """
+        刚才还叫它「出图前等一下」、现在没有别人占显存了（另一个实例停了 / 反推模型自己释放了）：
+        告诉它不用等；已经停在那儿等的马上放行。不然它要白等到超时
+        """
+        done = []
+        for i in insts:
+            m = self._m(i)
+            if not m["held"]:
+                continue
+            st = self.probe(i, hold=False)
+            if st.get("ok"):
+                m["held"] = False
+                if st.get("waiting"):
+                    self.go(i, st)
+                    done.append(("go", i["id"]))
+        return done
 
     def _warn_no_bridge(self, inst, st):
         m = self._m(inst)

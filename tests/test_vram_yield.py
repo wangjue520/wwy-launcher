@@ -153,6 +153,29 @@ class CoordinatorTest(unittest.TestCase):
         self.assertEqual(self.co.tick(), [])
         self.assertEqual(a["hits"], [])            # 只有一个会占显存的：连问都不问
 
+    def test_waiting_instance_is_let_go_when_the_other_holder_disappears(self):
+        # 实测遇到的：刚叫 WebUI「出图前等一下」，反推模型自己释放了 → 只剩它一个，原来直接不管，它白等满 8 秒
+        a = self.add("A", kind="webui", vram=0)
+        self.cap = _Caption(loaded=True)
+        self.co.tick()
+        self.assertEqual(a["holds"], ["1"])
+        self.cap.loaded = None                     # 反推模型没了（闲置超时自己释放）
+        a["waiting"] = True                        # 这时它刚好开始出图，停在那儿等
+        self.assertEqual(self.co.tick(), [("go", "A")])
+        self.assertEqual((a["holds"], a["waiting"]), (["1", "0"], False))
+        hits = len(a["hits"])
+        self.assertEqual(self.co.tick(), [])
+        self.assertEqual(len(a["hits"]), hits)     # 说过一次「不用等」就不再问了
+
+    def test_hold_is_cancelled_when_the_other_instance_stops(self):
+        a = self.add("A", kind="webui", vram=0)
+        self.add("B")
+        self.co.tick()
+        self.assertEqual(a["holds"], ["1"])
+        del self.insts[1]                          # B 停了
+        self.assertEqual(self.co.tick(), [])
+        self.assertEqual(a["holds"], ["1", "0"])   # 没在等：只取消，不用放行
+
     def test_idle_instance_yields_to_working_one(self):
         a = self.add("A", busy=True)
         b = self.add("B", kind="webui")
