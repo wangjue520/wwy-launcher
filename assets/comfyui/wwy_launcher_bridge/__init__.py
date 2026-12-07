@@ -10,6 +10,8 @@ WWY 启动器桥接插件（由启动器自动放进 custom_nodes，启动器更
 · 当前工作流另存一份到 user/wwy_bridge/current_workflow.json，给启动器的 AI 诊断读
 · /wwy_bridge/load：启动器「发送到 ComfyUI」—— 在网页里新开一个标签页载入工作流；
   网页没打开就先存着，网页一打开（/wwy_bridge/pending）自动载入
+· /wwy_bridge/vram（+ /go）：启动器的「显存自动让路」（实验室功能，没开就什么都不做）——
+  同时开着几个占显存的程序时，开始运行工作流前先停一下（最多几秒），等启动器让别的程序把显存让出来
 · 不想要：在 ComfyUI-Manager 里停用，或把文件夹改名成 wwy_launcher_bridge.disabled（启动器不会再放回来）
 """
 import json
@@ -20,7 +22,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {}
 WEB_DIRECTORY = "./web"
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS", "WEB_DIRECTORY"]
 
-VERSION = 3
+VERSION = 4
 
 # 下拉框里的模型找不到对应目录时，按输入名猜
 _INPUT_FOLDERS = {
@@ -171,6 +173,81 @@ def take_pending(now=None):
     return None
 
 
+# ---------------- 显存自动让路（启动器的实验室功能）----------------
+# 启动器每隔半秒来问一次状态（/wwy_bridge/vram）；它说「别的程序占着显存」（hold=1）的那几秒里，
+# 开始运行工作流前先停下，等它让别人把显存放完、发来放行（/wwy_bridge/vram/go）再继续。
+# 不等的话，装模型那一刻显存还被占着，这一轮就只能用低显存模式跑。启动器不来问 = 没开这个功能 = 不等。
+HOLD_TTL = 3.0             # 启动器说「要等」之后，这么多秒内开始的运行才等（它每半秒来说一次）
+HOLD_MAX = 8.0             # 最多等这么久，等不到就照常运行
+_vram = {"hold_until": 0.0, "waiting": False, "event": None}
+
+
+def vram_set_hold(on, now=None):
+    import time
+    _vram["hold_until"] = ((now or time.time()) + HOLD_TTL) if on else 0.0
+
+
+def vram_go():
+    ev = _vram["event"]
+    if ev is not None:
+        ev.set()
+
+
+def vram_hold_wait(now=None, max_wait=None):
+    """运行工作流的线程里调：需要的话停一下等启动器放行。返回等了多少秒（没等返回 0）"""
+    import threading
+    import time
+    if (now or time.time()) > _vram["hold_until"]:
+        return 0.0
+    ev = threading.Event()
+    _vram["event"], _vram["waiting"] = ev, True
+    t0 = time.time()
+    try:
+        ev.wait(HOLD_MAX if max_wait is None else max_wait)
+    finally:
+        _vram["waiting"], _vram["event"] = False, None
+    return time.time() - t0
+
+
+def _vram_mb():
+    """这个进程占了多少显存（MB）；查不到返回 None。
+    新版 ComfyUI 的动态显存（comfy-aimdo）不走 PyTorch 的分配器，只看 torch 的数字会是几百 MB，要把两边加起来"""
+    try:
+        import torch
+        if not torch.cuda.is_available():
+            return None
+        used = sum(torch.cuda.memory_reserved(i) for i in range(torch.cuda.device_count()))
+    except Exception:
+        return None
+    try:
+        import comfy_aimdo.control
+        used += int(comfy_aimdo.control.get_total_vram_usage() or 0)
+    except Exception:
+        pass
+    return round(used / 1048576)
+
+
+def _patch_executor():
+    """在「开始执行一个工作流」的入口前面加一步等待。那是 ComfyUI 的工作线程，停在这里不影响网页"""
+    import execution
+    cls = execution.PromptExecutor
+    orig = cls.execute
+    if getattr(orig, "_wwy_vram", False):
+        return
+
+    def execute(self, *args, **kwargs):
+        try:
+            waited = vram_hold_wait()
+            if waited >= 0.05:
+                print(f"[WWY启动器] 显存让路：等其它程序让出显存 {waited:.1f} 秒", flush=True)
+        except Exception:
+            pass
+        return orig(self, *args, **kwargs)
+
+    execute._wwy_vram = True
+    cls.execute = execute
+
+
 try:
     from aiohttp import web
     from server import PromptServer
@@ -224,6 +301,28 @@ try:
     @PromptServer.instance.routes.get("/wwy_bridge/ack/{cid}")
     async def _get_ack(request):
         return web.json_response({"ok": True, "ack": _acks.get(request.match_info["cid"])})
+
+    @PromptServer.instance.routes.get("/wwy_bridge/vram")
+    async def _vram_state(request):
+        hold = request.query.get("hold")
+        if hold is not None:
+            vram_set_hold(hold == "1")
+        try:
+            busy = PromptServer.instance.prompt_queue.get_tasks_remaining() > 0
+        except Exception:
+            busy = False
+        return web.json_response({"ok": True, "version": VERSION, "busy": busy or _vram["waiting"],
+                                  "waiting": _vram["waiting"], "vram_mb": _vram_mb()})
+
+    @PromptServer.instance.routes.post("/wwy_bridge/vram/go")
+    async def _vram_go(request):
+        vram_go()
+        return web.json_response({"ok": True})
+
+    try:
+        _patch_executor()
+    except Exception as e:   # ComfyUI 改了内部结构：只是少了「出图前等一下」，别的不受影响
+        print(f"[WWY启动器] 显存让路：没能挂上出图前的等待（{e}），其余功能照常", flush=True)
 except ImportError:         # 不在 ComfyUI 里（单测）
     pass
 except Exception as e:      # 接口变了：网页那边发不出来而已，不影响 ComfyUI

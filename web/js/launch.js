@@ -45,8 +45,8 @@
     } catch (e) { console.error(e); }
   }
 
-  // 这台电脑上找到的其他 WebUI / ComfyUI 安装：点一下就把根目录换过去。
-  // 只在「有别的选项」时显示；当前根目录无效时提示得更醒目一点
+  // 根目录还没填 / 已经失效时：列出这台电脑上找到的 WebUI / ComfyUI 安装，点一下就填进去。
+  // 根目录没问题时这里什么都不显示——别的安装在「实例管理」页里列着，那边可以直接添加为实例
   async function renderInstalls(refresh) {
     const box = $("#launch-installs");
     if (!box || !App.api.detect_installs) return;
@@ -54,18 +54,15 @@
     try { r = await App.api.detect_installs(!!refresh); } catch (e) { return; }
     const items = ((r && r.installs) || []).filter((i) => !i.current);
     const rootOk = ((r && r.installs) || []).some((i) => i.current);
+    if (rootOk) { box.hidden = true; box.innerHTML = ""; return; }
+    box.hidden = false;
     if (!items.length) {
-      box.hidden = rootOk && !refresh;
-      if (!box.hidden) {
-        box.innerHTML = (rootOk ? `<span>没找到其他安装</span>`
-          : `<span>在这台电脑上没找到 WebUI / ComfyUI，可以点「浏览…」手动选择，或去「环境部署」页新装一个</span>`) +
-          `<button class="ip-rescan" type="button">重新查找</button>`;
-        box.querySelector(".ip-rescan").addEventListener("click", () => renderInstalls(true));
-      }
+      box.innerHTML = `<span>在这台电脑上没找到 WebUI / ComfyUI，可以点「浏览…」手动选择，或去「环境部署」页新装一个</span>` +
+        `<button class="ip-rescan" type="button">重新查找</button>`;
+      box.querySelector(".ip-rescan").addEventListener("click", () => renderInstalls(true));
       return;
     }
-    box.hidden = false;
-    box.innerHTML = `<span>${rootOk ? "这台电脑上还找到：" : "在这台电脑上找到："}</span>`;
+    box.innerHTML = `<span>在这台电脑上找到：</span>`;
     items.forEach((i) => {
       const b = document.createElement("button");
       b.type = "button";

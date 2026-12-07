@@ -5,6 +5,8 @@
 本地：准备（找模型 / 下载 → 准备环境 → 起 vlm_caption_worker.py → 加载）一次，模型常驻显存，之后连续反推不用重载。
   显存什么时候还回去：闲置 IDLE_SEC 秒；发现在跑图（反推空闲时显卡占用率持续很高——WebUI / ComfyUI 在出图）；
   点「释放显存」；启动器退出。正在反推时不会释放。
+  开了实验室的「显存自动让路」（vram_yield.py）时：加载模型 / 开始反推前先让闲着的 WebUI / ComfyUI 把显存让出来，
+  实例一开始出图这边就立刻释放（不用等上面那个「显卡占用率持续很高」的猜测）。
 云端：OpenAI 兼容接口并发请求；拒答的图可以交给已经下好的本地模型补上（和训练器一样）。
 
 事件都发到 "caption" scope：
@@ -50,9 +52,10 @@ def gpu_utilization():
 
 class CaptionService:
     def __init__(self, emit, get_cfg, trainer_root, torch_tag=lambda: "cu128", spawn=None,
-                 gpu_util=gpu_utilization, worker_cmd=None):
+                 gpu_util=gpu_utilization, worker_cmd=None, claim_vram=None):
         """emit(scope, event, **kw)；get_cfg() 当前配置；trainer_root() 训练器目录；
-        worker_cmd(python) 测试用：换成假的模型进程。"""
+        worker_cmd(python) 测试用：换成假的模型进程。
+        claim_vram(log) 要用显存之前调：让闲着的 WebUI / ComfyUI 把显存让出来（显存自动让路，没开就什么都不做）。"""
         self._emit = emit
         self.get_cfg = get_cfg
         self.trainer_root = trainer_root
@@ -60,6 +63,7 @@ class CaptionService:
         self.spawn = spawn or (lambda fn, name: threading.Thread(target=fn, name=name, daemon=True).start())
         self.gpu_util = gpu_util
         self.worker_cmd = worker_cmd or (lambda py: [py, "-I", "-X", "utf8", "-u", WORKER])
+        self.claim_vram = claim_vram
         self.lock = threading.RLock()
         self.proc = None
         self.loaded = None          # {"key", "quant", "bs", "source", "dir"}
@@ -166,6 +170,15 @@ class CaptionService:
         q.owner = self.proc
         self._events = q
         return q
+
+    def _claim(self, log):
+        """要用显存了：先让闲着的实例让出来。出什么错都不能耽误反推"""
+        if not self.claim_vram:
+            return
+        try:
+            self.claim_vram(log)
+        except Exception as e:
+            log(f"[显存让路] 没能让其它程序让出显存：{type(e).__name__}: {e}")
 
     def release(self, reason="手动释放"):
         with self.lock:
@@ -292,6 +305,7 @@ class CaptionService:
         if self.proc:
             p, self.proc, self.loaded = self.proc, None, None
             self._stop_proc(p, wait=10)
+        self._claim(log)
         q = self._new_events()
         self._start_proc(py)
         hello = self._wait(q, ("hello",), timeout=120)
@@ -413,6 +427,7 @@ class CaptionService:
         self._clear_cancel_file()
         if self.cancel:
             return
+        self._claim(lambda t: self.emit("log", text=t))   # 模型一直在显存里，但这期间实例可能又出过图
         self._send({"cmd": "run", "items": self._local_items(images, opts), "max_tokens": int(p.get("max_tokens") or 512),
                     "temperature": 0.6, "cancel_file": self.cancel_file})
         try:

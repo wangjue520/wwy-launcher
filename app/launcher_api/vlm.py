@@ -6,6 +6,7 @@ import vlm_caption_core as vc
 import vlm_caption_service as vcs
 
 from launcher_api import trainer as api_trainer
+from launcher_api import labs as api_labs
 
 
 def _caption_svc(self):
@@ -17,7 +18,9 @@ def _caption_svc(self):
                 return "cu128"
         self._caption = vcs.CaptionService(
             self._emit, lambda: self.cfg, lambda: api_trainer._trainer_root(self), torch_tag=torch_tag,
-            spawn=lambda fn, name: self._spawn(fn, name=name))
+            spawn=lambda fn, name: self._spawn(fn, name=name),
+            claim_vram=lambda log: api_labs._vram(self).claim_for_caption(log))
+        api_labs._vram_autostart(self)
     return self._caption
 
 

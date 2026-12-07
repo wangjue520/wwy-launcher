@@ -594,6 +594,18 @@ class ServiceTest(Tmp):
         self.assertIn("读图失败", items[self.imgs[2]]["error"])
         self.assertFalse(self.svc.running)
 
+    def test_claims_vram_before_load_and_before_run(self):
+        """显存自动让路：起模型进程之前、每次开始反推之前，先叫闲着的 WebUI / ComfyUI 让出显存"""
+        seen = []
+        self.svc.claim_vram = lambda log: (seen.append((self.svc.proc is not None, bool(self.svc.loaded))), log("让路了"))
+        self.prepare()
+        self.assertEqual(seen, [(False, False)])                # 加载前：模型进程还没起
+        self.assertTrue(any("让路了" in kw["text"] for kw in self.of("prep_log")))
+        self.assertTrue(self.svc.run(self.imgs[:1], {"source": "local", "prompt": {}})["ok"])
+        self.wait_for("done")
+        self.assertEqual(seen[1:], [(True, True)])              # 反推前：模型已经在显存里，也再让一次
+        self.assertTrue(any("让路了" in kw["text"] for kw in self.of("log")))
+
     def test_cancel_stops_between_items(self):
         self.prepare()
         slow = []
