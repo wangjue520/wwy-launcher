@@ -116,6 +116,7 @@ DEFAULT_CONFIG = {
     "active_instance": "",
     "multi_instance_ui": False,   # 手动打开多实例模式（实例数 ≥ 2 时自动打开）
     "hidden_pages": [],           # 从侧栏藏掉的页面
+    "labs": {},                   # 实验室功能的开关 {功能名: True / False}，功能清单在 labs.py
     # 界面风格（web/js/themes.js 的注册表，含开屏变体）。"auto" = 还没选过：
     # 首次启动时按系统的深 / 浅色模式定成 terminal-dark / terminal（见 resolve_ui_theme）
     "ui_theme": "auto",

@@ -16,6 +16,9 @@ Windows 桌面程序（pywebview），代码在启动器目录的 `app/`（Pytho
 - 实例管理（instances）：多实例模式下管理多个 WebUI / ComfyUI，并排启动，端口自动错开
 - 高级选项（settings）：按实例设置显存模式、精度（全局 / UNet / VAE / 文本编码器）、注意力、端口、--listen、附加参数 extra_args
 - 启动器设置（launcher）：启动器更新、多实例开关、下载加速（mirror_mode：auto / always / never）、网络代理、报错诊断 AI
+  实验室（配置里的 labs）：还在试验的功能开关。目前有「显存自动让路」（labs.vram_yield）：有实例在出图 / 启动器在反推时，
+  让其它闲着的实例把模型从显卡挪回内存、释放启动器的反推模型；日志里是「[显存让路] …」。出图前多等一两秒、
+  被让出显存后下次出图要重新把模型搬回显卡属于正常现象；WebUI 没有桥接扩展时管不到（日志会提示）
 - 环境部署（deploy）：部署新的 Forge Neo / ComfyUI（便携 Python + Git）、显卡（N 卡 CUDA / A 卡 ROCm）、
   环境诊断、重建 venv、「版本管理…」入口
 - 版本管理（versions）：WebUI / ComfyUI 本体检查更新、切换版本 / 回滚、换仓库

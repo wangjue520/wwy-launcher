@@ -1110,7 +1110,20 @@ textarea.ta-prompt {
 .jr-title { font-weight: 600; }
 .jr-count { color: var(--text-dim); font-size: 12px; margin-left: auto; }
 .jr-undone { font-style: normal; font: 10px var(--mono); color: var(--text-faint); }
+/* 实例管理 → 这台电脑上还找到的安装 */
+.found-list { display: flex; flex-direction: column; gap: 4px; }
+.found-row { display: flex; align-items: center; gap: 12px; padding: 6px 10px; background: var(--input-bg); border: 1px solid var(--line-2); }
+.found-row .fd-label { font-weight: 600; flex: none; }
+.found-row .fd-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 12px var(--mono); color: var(--text-dim); user-select: text; }
 .page-toggles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0 12px; }
+/* 启动器设置 → 实验室：一条一个实验功能（开关 + 说明 + 附带按钮） */
+.labs-list { display: flex; flex-direction: column; gap: 10px; }
+.lab-item { padding: 8px 12px 10px; background: var(--input-bg); border: 1px solid var(--line-2); }
+.lab-item .chk-row b { font-weight: 600; margin-right: 8px; }
+.lab-since { font: 10px var(--mono); color: var(--text-faint); margin-left: 8px; }
+.lab-details { margin: 2px 0 0 26px; padding: 0 0 0 16px; color: var(--text-faint); font-size: 12px; line-height: 1.7; user-select: text; }
+.lab-actions { display: flex; align-items: center; gap: 10px; margin: 8px 0 0 26px; }
+.lab-actions .hint { margin: 0; white-space: pre-line; }
 
 /* 模态框里的预览表 */
 .pv-table { border-collapse: collapse; margin: 10px 0; font-size: 12px; min-width: 60%; }
