@@ -1,6 +1,6 @@
 {
  "version": 1,
- "updated": "2026-11-16",
+ "updated": "2026-12-13",
  "groups": [
   {
    "id": "anime",
@@ -7349,6 +7349,128 @@
           {
            "hf": "Comfy-Org/Lumina-Image-2",
            "path": "split_files/vae/ae.safetensors"
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sensenova_u16",
+   "name": "SenseNova U1.6",
+   "group": "edit",
+   "desc": "商汤 8B MoT 统一多模态模型（单文件全包、像素空间直算无 VAE 压缩）：中文文字编辑、风格改图、海报信息图与写实人像都很强，自带逐字自检改错",
+   "tips": "平时 50 步、CFG 4；挂 8 步加速 LoRA 时 8 步、CFG 1。ComfyUI 需 0.46.0 及以上，量化版建议加 --enable-triton-backend",
+   "license": "Apache 2.0",
+   "link": "https://huggingface.co/sensenova/SenseNova-U1.6-8B-MoT",
+   "ui": [
+    "comfyui"
+   ],
+   "versions": [
+    {
+     "id": "u1.6-8b",
+     "label": "U1.6 8B MoT",
+     "note": "ComfyUI 0.46+ 原生支持",
+     "default": true,
+     "components": [
+      {
+       "id": "main",
+       "label": "主模型（单文件全包，无需另下 VAE / 编码器）",
+       "role": "Checkpoint",
+       "required": true,
+       "default": true,
+       "desc": "看图、写字、画图已全部打包在这一个文件里",
+       "options": [
+        {
+         "fmt": "bf16",
+         "id": "bf16",
+         "label": "bf16 原版",
+         "file": "sensenova_u1.6_8b_mot_bf16.safetensors",
+         "size": 35065860024,
+         "sha256": "196861c46c63b1461dfb132ec8010d79ac80fe28e729cc5cceab7a282bb6af88",
+         "src": [
+          {
+           "hf": "Comfy-Org/SenseNova-U1",
+           "path": "checkpoints/sensenova_u1.6_8b_mot_bf16.safetensors"
+          }
+         ]
+        },
+        {
+         "fmt": "int8",
+         "id": "int8",
+         "label": "int8 ConvRot",
+         "file": "sensenova_u1.6_8b_mot_int8_convrot.safetensors",
+         "size": 17628895236,
+         "sha256": "f6e5dc3bfb2023c3d009a8134b8dea8481551afb21b4a03b0e40ce7c651b6f78",
+         "src": [
+          {
+           "hf": "Comfy-Org/SenseNova-U1",
+           "path": "checkpoints/sensenova_u1.6_8b_mot_int8_convrot.safetensors"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "id": "turbo_lora",
+       "label": "8 步加速 LoRA",
+       "role": "LoRA",
+       "required": false,
+       "default": true,
+       "desc": "推荐：配合 CFG 1、8 步出 2K 大图，快约 5 倍",
+       "options": [
+        {
+         "fmt": "bf16",
+         "id": "bf16",
+         "label": "官方 8 步",
+         "file": "sensenova_u1.6_8b_mot_8step_lora_bf16.safetensors",
+         "size": 814855596,
+         "sha256": "e37315e45125c53b3aeccaf99a58343409a0b7b344454a8978d29d993bb9b2c5",
+         "src": [
+          {
+           "hf": "Comfy-Org/SenseNova-U1",
+           "path": "loras/sensenova_u1.6_8b_mot_8step_lora_bf16.safetensors"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "id": "pe",
+       "label": "本地提示词扩写模型（Qwen3.5 9B）",
+       "role": "TextEncoder",
+       "required": false,
+       "default": false,
+       "desc": "可选：本地看图扩写短指令（改图与文生图工作流共用；用 API 扩写或不扩写可不下）",
+       "options": [
+        {
+         "fmt": "int8",
+         "id": "int8",
+         "label": "int8 ConvRot",
+         "file": "qwen3.5_9b_qwen_image_2.1_pe_i2i.int8_convrot.safetensors",
+         "size": 9471072252,
+         "sha256": "32707d01b427e488af252b95c551989aad59f9fec611a694f5db6bde7f0f1f6c",
+         "src": [
+          {
+           "hf": "Comfy-Org/Qwen-Image-2.1",
+           "path": "text_encoders/qwen3.5_9b_qwen_image_2.1_pe_i2i.int8_convrot.safetensors"
+          }
+         ]
+        },
+        {
+         "fmt": "w4a8",
+         "id": "w4a8",
+         "label": "w4a8",
+         "file": "qwen3.5_9b_qwen_image_2.1_pe_i2i_w4a8.safetensors",
+         "size": 6724090764,
+         "sha256": "3c7c88f786f1bac5baf2c4b314fe28172cc03d93b29dfc8b445e85a655cbabb1",
+         "src": [
+          {
+           "hf": "Comfy-Org/Qwen-Image-2.1",
+           "path": "text_encoders/qwen3.5_9b_qwen_image_2.1_pe_i2i_w4a8.safetensors"
           }
          ]
         }

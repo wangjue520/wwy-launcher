@@ -73,6 +73,24 @@ class CatalogDataTests(unittest.TestCase):
         self.assertEqual(req["vae"]["options"][0]["file"], "qwen_image_vae.safetensors")
         self.assertGreaterEqual(len(m["versions"]), 3)
 
+    def test_sensenova_u16_bundle(self):
+        """SenseNova U1.6：单文件全包 Checkpoint + 默认勾选 8 步加速 LoRA + 可选本地扩写模型"""
+        m, v = ver_of("sensenova_u16")
+        self.assertEqual(m["ui"], ["comfyui"])
+        by_id = {c["id"]: c for c in v["components"]}
+        self.assertEqual(set(by_id), {"main", "turbo_lora", "pe"})
+        self.assertEqual(by_id["main"]["role"], "Checkpoint")
+        self.assertTrue(by_id["main"]["required"])
+        self.assertEqual(by_id["turbo_lora"]["role"], "LoRA")
+        self.assertFalse(by_id["turbo_lora"]["required"])
+        self.assertTrue(by_id["turbo_lora"]["default"])
+        self.assertEqual(by_id["pe"]["role"], "TextEncoder")
+        self.assertFalse(by_id["pe"]["required"])
+        self.assertFalse(by_id["pe"]["default"])
+        # 12–24GB 显卡默认自动选 int8（16.4GB），48GB 显卡选 bf16 原版（32.7GB）
+        self.assertEqual(picked("sensenova_u16", None, mc.make_ctx("comfyui", 24, 64, 8.6)), "int8")
+        self.assertEqual(picked("sensenova_u16", None, mc.make_ctx("comfyui", 48, 128, 8.9)), "bf16")
+
     def test_same_file_same_size_everywhere(self):
         """同名文件（比如多个模型共用的 VAE / 文本编码器）大小要一致，不然一个模型下好了另一个会说「大小不对」"""
         sizes = {}
