@@ -261,5 +261,97 @@ class PresetsTest(_Comfy):
             self.assertTrue(p[0].startswith("--") and p[1] and p[2])
 
 
+class RealLaunchTest(unittest.TestCase):
+    """走一遍真的启动流程：真的 LauncherApi（临时配置）+ InstanceRunner.start，真起一个「ComfyUI」进程，
+    看它实际收到的命令行，以及搬过来的参数有没有存进实例配置。"""
+
+    def setUp(self):
+        import json
+        import shutil
+        import subprocess
+        import threading
+        from unittest import mock
+        import pip_history as ph
+        import process_manager as pmgr
+        import webview_api as wa
+        from test_diagnose import fake_api, make_cfg
+        self.json, self.pmgr, self.wa, self.mock, self.threading = json, pmgr, wa, mock, threading
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        for target, name, value in ((cm, "CONFIG_PATH", os.path.join(self.tmp, "launcher_config.json")),
+                                    (cm, "write_theme_file", lambda cfg: None),
+                                    (ph, "HISTORY_DIR", os.path.join(self.tmp, "pip_history"))):
+            p = mock.patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        # 官方便携包的样子：<tmp>/{run_nvidia_gpu.bat, ComfyUI/main.py}；python 用一个真的虚拟环境
+        self.comfy = os.path.join(self.tmp, "ComfyUI")
+        write(os.path.join(self.comfy, "main.py"),
+              "import json, sys, time\n"
+              "print('ARGS=' + json.dumps(sys.argv[1:]), flush=True)\n"
+              "print('To see the GUI go to: http://127.0.0.1:8199', flush=True)\n"
+              "time.sleep(1)\n")
+        write(os.path.join(self.comfy, "nodes.py"))
+        write(os.path.join(self.comfy, "comfy", "cli_args.py"), CLI_NEW)
+        lt._DECLARES_CACHE.clear()
+        write(os.path.join(self.tmp, "run_nvidia_gpu.bat"),
+              ".\\python_embeded\\python.exe -s ComfyUI\\main.py --windows-standalone-build "
+              "--use-sage-attention --fast fp16_accumulation\n")
+        venv = os.path.join(self.tmp, "venv")
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", venv], check=True, capture_output=True,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        self.py = os.path.join(venv, "Scripts", "python.exe") if os.name == "nt" else os.path.join(venv, "bin", "python")
+        sp = [d for d in __import__("comfy_nodes").site_packages_dirs(self.py) if os.path.isdir(d)][0]
+        os.makedirs(os.path.join(sp, "triton"))
+        cfg = make_cfg([{"id": "cf", "name": "Comfy", "webui_root": self.comfy, "webui_branch": "comfyui",
+                         "custom_python_path": self.py}], "cf")
+        cfg["comfy_bridge"] = False
+        cfg["diag_comfy_bridge"] = cfg["send_bridge"] = False
+        self.api = fake_api(cfg)
+        self.api._emit = lambda scope, type_, **k: self.api.events.append((scope, type_, k))
+        self.api._spawn = lambda fn, name=None: threading.Thread(target=fn, daemon=True).start()
+
+    def launch(self):
+        import time
+        self.api.events.clear()
+        r = self.pmgr.InstanceRunner(self.api, "cf")
+        with self.mock.patch.object(self.wa, "_library_launch_extras", lambda *a: None), \
+                self.mock.patch.object(self.pmgr, "find_listening_pid", lambda port: None), \
+                self.mock.patch.object(self.pmgr.webbrowser, "open", lambda url: None):
+            res = r.start(self.comfy)
+            self.assertTrue(res.get("ok"), res)
+            t0 = time.time()
+            while r.running() and time.time() - t0 < 60:
+                time.sleep(0.2)
+            time.sleep(0.5)
+        text = "".join(k.get("text", "") for scope, type_, k in self.api.events if type_ == "log")
+        line = [ln for ln in text.splitlines() if ln.startswith("ARGS=")]
+        self.assertEqual(len(line), 1, text)
+        return self.json.loads(line[0][5:]), text
+
+    def test_first_launch_migrates_and_adds_triton(self):
+        args, text = self.launch()
+        self.assertIn("--use-sage-attention", args)
+        self.assertIn("--enable-triton-backend", args)
+        self.assertEqual(args[args.index("--fast"):args.index("--fast") + 2], ["--fast", "fp16_accumulation"])
+        self.assertNotIn("--windows-standalone-build", args)
+        self.assertIn("已经搬进这个实例的「高级选项」", text)
+        self.assertIn("已自动加上 --enable-triton-backend", text)
+        inst = cm.find_instance(self.api.cfg, "cf")
+        self.assertTrue(inst["comfy_sage"])
+        self.assertTrue(inst["launch_args_migrated"])
+        self.assertEqual(inst["extra_args"], "--fast fp16_accumulation")
+        with open(cm.CONFIG_PATH, encoding="utf-8") as f:
+            saved = self.json.load(f)
+        self.assertTrue([i for i in saved["instances"] if i["id"] == "cf"][0]["comfy_sage"], "要真的存进配置文件")
+
+        # 用户之后在高级选项里关掉 Sage、把 Triton 选成关：再启动不能又被打开
+        self.api.instance_config_update("cf", {"comfy_sage": False, "comfy_triton_backend": "off"})
+        args, text = self.launch()
+        self.assertNotIn("--use-sage-attention", args)
+        self.assertNotIn("--enable-triton-backend", args)
+        self.assertNotIn("已经搬进", text)
+
+
 if __name__ == "__main__":
     unittest.main()
