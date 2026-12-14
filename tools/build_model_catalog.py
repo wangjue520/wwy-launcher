@@ -588,6 +588,31 @@ def qedit_version(id, label, main_opts, light, note="", default=False):
              note=note, default=default)
 
 
+SENSENOVA_U16 = m("sensenova_u16", "SenseNova U1.6", "edit",
+                  "商汤 8B MoT 统一多模态模型（单文件全包、像素空间直算无 VAE 压缩）：中文文字编辑、风格改图、海报信息图与写实人像都很强，自带逐字自检改错",
+                  [v("u1.6-8b", "U1.6 8B MoT", [
+                      c("main", "主模型（单文件全包，无需另下 VAE / 编码器）", "Checkpoint", [
+                          o("bf16", hf("Comfy-Org/SenseNova-U1", "checkpoints/sensenova_u1.6_8b_mot_bf16.safetensors")),
+                          o("int8", hf("Comfy-Org/SenseNova-U1", "checkpoints/sensenova_u1.6_8b_mot_int8_convrot.safetensors"),
+                            label="int8 ConvRot"),
+                      ], desc="看图、写字、画图已全部打包在这一个文件里"),
+                      c("turbo_lora", "8 步加速 LoRA", "LoRA", [
+                          o("bf16", hf("Comfy-Org/SenseNova-U1", "loras/sensenova_u1.6_8b_mot_8step_lora_bf16.safetensors"),
+                            label="官方 8 步"),
+                      ], required=False, default=True, desc="推荐：配合 CFG 1、8 步出 2K 大图，快约 5 倍"),
+                      c("pe", "本地提示词扩写模型（Qwen3.5 9B）", "TextEncoder", [
+                          o("int8", hf("Comfy-Org/Qwen-Image-2.1",
+                                       "text_encoders/qwen3.5_9b_qwen_image_2.1_pe_i2i.int8_convrot.safetensors"),
+                            label="int8 ConvRot"),
+                          o("w4a8", hf("Comfy-Org/Qwen-Image-2.1",
+                                       "text_encoders/qwen3.5_9b_qwen_image_2.1_pe_i2i_w4a8.safetensors")),
+                      ], required=False, default=False,
+                        desc="可选：本地看图扩写短指令（改图与文生图工作流共用；用 API 扩写或不扩写可不下）"),
+                  ], note="ComfyUI 0.46+ 原生支持", default=True)],
+                  ui=["comfyui"], license="Apache 2.0",
+                  tips="平时 50 步、CFG 4；挂 8 步加速 LoRA 时 8 步、CFG 1。ComfyUI 需 0.46.0 及以上，量化版建议加 --enable-triton-backend",
+                  link="https://huggingface.co/sensenova/SenseNova-U1.6-8B-MoT")
+
 QWEN_EDIT = m("qwen_image_edit", "Qwen-Image-Edit", "edit",
               "通义千问 20B 改图模型：换背景、换衣服、多图融合、改文字；2511 是最新版",
               [
@@ -768,7 +793,7 @@ SPEC = {
     ],
     "models": [ANIMA, WAI, NOOBAI, ILLUSTRIOUS, PONY, ANIMAGINE, NETAYUME,
                ZIMAGE, KREA2, MOSS, QWEN_IMAGE_21, QWEN_IMAGE, H3_IMAGE, FLUX2_KLEIN, FLUX1, FLUX2_DEV, ERNIE, CHROMA,
-               QWEN_EDIT, FLUX_KONTEXT,
+               SENSENOVA_U16, QWEN_EDIT, FLUX_KONTEXT,
                WAN22, H3,
                SDXL_BASE, SD15],
 }
