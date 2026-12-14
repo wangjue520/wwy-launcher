@@ -31,7 +31,7 @@ _emit() -> window.App.onEvent({scope, type, ...}) 推送给前端。
   imageinfo     图片信息                  send          发送到 WebUI / ComfyUI
   selfupdate    启动器自更新              perf          性能监控
   diag          报错诊断                  link          局域网 / 广域网联动
-  pack          整合包
+  pack          整合包                    labs          实验室（实验功能的开关）
 
 约定（加新功能照这个来）：
   - 接口函数写成模块顶层的 def _api_xxx(self, ...)，在该模块末尾的 API 表里登记
@@ -67,11 +67,12 @@ from launcher_api import perf
 from launcher_api import diag
 from launcher_api import link
 from launcher_api import pack
+from launcher_api import labs
 from launcher_api.core import LauncherApi
 
 MODULES = (
     common, core, deploy, deploy_comfy, amd, instances, outputs, civitai, browser, h3, catalog, models, library,
-    plugins, versions, trainer, wd14, vlm, imageinfo, send, selfupdate, perf, diag, link, pack,
+    plugins, versions, trainer, wd14, vlm, imageinfo, send, selfupdate, perf, diag, link, pack, labs,
 )
 
 

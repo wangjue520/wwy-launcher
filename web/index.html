@@ -375,6 +375,11 @@
           <div class="page-toggles" id="s-pages"></div>
         </div>
 
+        <div class="card" id="labs-card">
+          <div class="card-title">实验室<span class="card-title-hint">还在试验的新功能，默认都关着。打开后觉得不对劲随时关掉，不影响别的功能</span></div>
+          <div class="labs-list" id="s-labs"><div class="hint">正在读取…</div></div>
+        </div>
+
         <div class="card">
           <div class="card-title">下载加速（国内网络）</div>
           <div class="form-grid">
@@ -1080,6 +1085,15 @@
           <button class="btn btn-primary" id="inst-add">添加已有安装</button>
           <button class="btn" id="inst-deploy">部署新的实例…</button>
           <button class="btn" id="inst-versions" title="更新 / 切换 / 回滚各实例的 WebUI 或 ComfyUI 版本">版本管理…</button>
+        </div>
+
+        <div class="card" id="inst-found-card">
+          <div class="card-title">这台电脑上还找到的安装<span class="card-title-hint">还没加进启动器的 ComfyUI / WebUI。添加后就能在启动器里启动和管理，不会改动它的任何文件</span></div>
+          <div id="inst-found" class="found-list"></div>
+          <div class="action-row">
+            <button class="btn btn-sm" id="inst-found-rescan">重新查找</button>
+            <span class="hint" id="inst-found-hint"></span>
+          </div>
         </div>
 
         <div class="card" id="lib-card">

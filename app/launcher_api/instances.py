@@ -20,7 +20,8 @@ def _guess_forge_branch(root):
 # ---------------------------------------------------------- 自动找安装 ----
 
 def _api_detect_installs(self, refresh=False):
-    """这台电脑上找到的 WebUI / ComfyUI 安装（扫描一次后缓存，refresh=True 重扫）"""
+    """这台电脑上找到的 WebUI / ComfyUI 安装（扫描一次后缓存，refresh=True 重扫）。
+    每条带 current（是当前实例的目录）、added / instance（已经是哪个实例了，实例管理页只列还没添加的）"""
     import install_finder
     if refresh or self._installs_cache is None:
         try:
@@ -28,7 +29,13 @@ def _api_detect_installs(self, refresh=False):
         except Exception:
             self._installs_cache = []
     cur = (self.cfg.get("webui_root") or "").strip()
-    items = [dict(i, current=bool(cur) and api_deploy_comfy._same_path(i["path"], cur)) for i in self._installs_cache]
+    insts = [(i.get("webui_root") or "", i.get("name") or "") for i in self.cfg.get("instances") or []]
+    insts = [(r, n) for r, n in insts if r.strip()]
+    items = []
+    for i in self._installs_cache:
+        owner = next((n for r, n in insts if api_deploy_comfy._same_install(r, i["path"])), None)
+        items.append(dict(i, current=bool(cur) and api_deploy_comfy._same_path(i["path"], cur),
+                          added=owner is not None, instance=owner or ""))
     return {"ok": True, "installs": items, "new_machine": bool(self.cfg.get("_new_machine"))}
 
 

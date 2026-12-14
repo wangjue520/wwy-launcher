@@ -403,6 +403,61 @@
     } catch (e) { console.error("读取详细日志失败", e); }
   }
 
+  // 实验室：功能清单从后端来（app/lab_features.py），加新的实验功能不用改这里
+  async function initLabs() {
+    const box = $("#s-labs");
+    if (!box) return;
+    const render = (features) => {
+      if (!features || !features.length) {
+        box.innerHTML = '<div class="hint">现在没有在试验的功能。</div>';
+        return;
+      }
+      box.innerHTML = features.map((f) => `
+        <div class="lab-item" data-lab="${App.esc(f.key)}">
+          <label class="chk-row"><input type="checkbox" data-lab-toggle${f.on ? " checked" : ""}><i></i>
+            <span><b>${App.esc(f.title)}</b>${App.esc(f.summary)}${f.since ? `<em class="lab-since">${App.esc(f.since)} 起</em>` : ""}</span></label>
+          ${(f.details || []).length ? `<ul class="lab-details">${f.details.map((d) => `<li>${App.esc(d)}</li>`).join("")}</ul>` : ""}
+          ${(f.actions || []).length ? `<div class="lab-actions"${f.on ? "" : " hidden"}>${f.actions.map((a) =>
+            `<button class="btn btn-xs" data-lab-action="${App.esc(a.id)}">${App.esc(a.label)}</button>`).join("")}<span class="hint" data-lab-result></span></div>` : ""}
+        </div>`).join("");
+      box.querySelectorAll(".lab-item").forEach((item) => {
+        const key = item.dataset.lab;
+        const cb = item.querySelector("[data-lab-toggle]");
+        cb.addEventListener("change", async () => {
+          cb.disabled = true;
+          try {
+            const r = await App.api.labs_set(key, cb.checked);
+            if (!r || r.ok === false) throw new Error((r && r.error) || "没有保存成功");
+            const title = item.querySelector("b").textContent;
+            App.toast(cb.checked ? `已打开「${title}」` : `已关闭「${title}」`, "ok");
+            const acts = item.querySelector(".lab-actions");
+            if (acts) acts.hidden = !cb.checked;
+          } catch (e) {
+            cb.checked = !cb.checked;
+            App.toast("设置失败：" + e.message, "error");
+          }
+          cb.disabled = false;
+        });
+        item.querySelectorAll("[data-lab-action]").forEach((btn) => btn.addEventListener("click", async () => {
+          const out = item.querySelector("[data-lab-result]");
+          btn.disabled = true;
+          out.textContent = "正在处理…";
+          try {
+            const r = await App.api.labs_action(key, btn.dataset.labAction);
+            out.textContent = (r && r.ok !== false) ? (r.lines || []).join("\n") || "好了" : "失败：" + ((r && r.error) || "未知原因");
+          } catch (e) { out.textContent = "失败：" + e.message; }
+          btn.disabled = false;
+        }));
+      });
+    };
+    try {
+      const r = await App.api.labs_list();
+      render((r && r.features) || []);
+    } catch (e) {
+      box.innerHTML = '<div class="hint">读取失败：' + App.esc(e.message) + "</div>";
+    }
+  }
+
   function initActivityLog() {
     App.on("activity", "entries", (e) =>
       (e.entries || []).forEach(appendActivity));
@@ -484,9 +539,17 @@
         multi.disabled = (ins.instances || []).length >= 2;
         $("#s-multi-hint").textContent = multi.disabled
           ? `已有 ${(ins.instances || []).length} 个实例，多实例功能自动开启。移除到只剩一个实例后才能关掉。`
-          : "";
+          : (moreInstalls ? `这台电脑上还找到 ${moreInstalls} 个别的 ComfyUI / WebUI 安装：打开后到「实例管理」页，点一下就能添加为实例。` : "");
       };
+      // 一键启动页不再列「这台电脑上还找到…」：只用一个实例的人在这里能知道还有别的安装可以加
+      let moreInstalls = 0;
       syncMulti();
+      if (App.api.detect_installs) {
+        App.api.detect_installs(false).then((r) => {
+          moreInstalls = ((r && r.installs) || []).filter((i) => !i.added).length;
+          syncMulti();
+        }).catch(() => {});
+      }
       multi.addEventListener("change", async () => {
         try {
           const r = await App.api.set_multi_ui(multi.checked);
@@ -517,6 +580,8 @@
           }
         } catch (e) { App.toast("设置失败：" + e.message, "error"); }
       }));
+
+      initLabs();
     },
 
     onShow() {

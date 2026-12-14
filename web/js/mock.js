@@ -677,6 +677,18 @@
         exists: true, time_text: "2026-10-13 21:40", size_text: "1.45 MB", chars: ["hatsune_miku"],
         tags: ["1girl", "solo", "long_hair", "looking_at_viewer"], loras: [{ name: "detail_tweaker", weight: "0.6" }], collections: [], iid: "demo" }),
       proxy_get: () => ok({ ok: true, enabled: false, url: "", status: "（预览模式）未开启" }),
+      detect_installs: () => ok({ ok: true, installs: [
+        { path: "G:\\ai\\ComfyUI", kind: "comfyui", label: "ComfyUI", current: true, added: true, instance: "ComfyUI" },
+        { path: "D:\\ai\\ComfyPack", kind: "comfyui", label: "ComfyUI", current: false, added: false },
+        { path: "F:\\web-ui-forge-neo\\web-ui-forge-neo1", kind: "forge", label: "Forge Neo", current: false, added: false },
+        { path: "F:\\sd-forge-aki\\h3 neo", kind: "forge", label: "Forge Neo H3", current: false, added: false }] }),
+      labs_list: () => ok({ ok: true, features: [{ key: "vram_yield", title: "显存自动让路", since: "3.2.014", on: false,
+        summary: "同时开着图片反推和 WebUI / ComfyUI，或者同时开着好几个实例时：谁要干活，闲着的就先把显存让出来",
+        details: ["实例开始出图 → 启动器的反推模型马上释放，其它闲着的实例把模型从显卡挪回内存",
+          "启动器要反推 → 闲着的 WebUI / ComfyUI 把模型挪回内存；正在出图的不动"],
+        actions: [{ id: "free_all", label: "现在就释放全部显存" }] }] }),
+      labs_set: () => ok({ ok: true }),
+      labs_action: () => ok({ ok: true, lines: ["「ComfyUI（演示）」：已释放（约 9.8 GB）", "「Forge Neo（演示）」：正在出图，没动"] }),
       proxy_set: (on, url) => ok({ ok: true, url: url ? "http://127.0.0.1:" + String(url).replace(/\D/g, "").slice(-5) : "",
         status: on ? "（预览模式）已开启" : "（预览模式）未开启" }),
       proxy_test: () => ok({ ok: true, url: "http://127.0.0.1:7890", results: [
