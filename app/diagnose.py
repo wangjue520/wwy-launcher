@@ -271,6 +271,7 @@ _INST_KEYS = {
     "cuda_malloc": {True, False}, "fast_fp16": {True, False}, "pin_shared_memory": {True, False},
     "install_xformers": {True, False}, "install_sage": {True, False}, "comfy_sage": {True, False},
     "comfy_flash": {True, False}, "comfy_fast": {True, False},
+    "comfy_triton_backend": {"auto", "on", "off"},
 }
 _LAUNCHER_KEYS = {"mirror_mode": {"auto", "always", "never"}, "proxy_enabled": {True, False}}
 _ARG_RE = re.compile(r"^--[A-Za-z0-9][\w-]*(?:\s+[\w.:/\\-]+)?$")

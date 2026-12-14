@@ -372,6 +372,21 @@ input[type="range"]:focus::-webkit-slider-thumb { box-shadow: 0 0 0 3px rgba(255
 .btn-lg { padding: 12px 30px; font: 700 15px var(--disp); letter-spacing: .06em; --cut: 11px; }
 .btn-sm { padding: 6px 12px; font-size: 12px; }
 .btn-xs { padding: 3px 10px; font-size: 11px; }
+/* 高级选项：「自定义追加参数」的快捷预设、顶部的降速提示条。只用各主题都有的兼容变量 */
+.arg-chips { display: flex; flex-wrap: wrap; gap: 6px 8px; margin: 10px 0 0; }
+.arg-chips[hidden] { display: none; }
+.arg-chip {
+  display: inline-flex; align-items: baseline; gap: 7px;
+  background: var(--input-bg); border: 1px solid var(--border); border-radius: 0;
+  color: var(--text); font: inherit; font-size: 12px; padding: 4px 10px; cursor: pointer;
+}
+.arg-chip code { font-size: 11px; color: var(--text-faint); }
+.arg-chip:hover { border-color: var(--accent); }
+.arg-chip.on { background: var(--accent); border-color: var(--accent); color: var(--card); }
+.arg-chip.on code { color: inherit; opacity: .75; }
+.tune-row { display: flex; align-items: center; gap: 12px; padding: 7px 0; font-size: 13px; line-height: 1.6; }
+.tune-row + .tune-row { border-top: 1px solid var(--border); }
+.tune-row > span { flex: 1; min-width: 0; user-select: text; }
 .btn-danger-text { color: var(--bad); }
 .btn-danger-text:hover { background: var(--bad); border-color: var(--bad); color: #fff; }
 

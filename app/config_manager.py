@@ -102,6 +102,10 @@ DEFAULT_CONFIG = {
     "comfy_sage": False,          # --use-sage-attention
     "comfy_flash": False,         # --use-flash-attention
     "comfy_fast": False,          # --fast
+    # --enable-triton-backend：auto=环境里装了 triton 且本体认这个参数就加（量化模型不加会慢好几倍）/ on / off
+    "comfy_triton_backend": "auto",
+    # 原启动脚本（run_nvidia_gpu.bat / webui-user.bat）里的加速参数搬过没有，见 launch_tuning.on_launch
+    "launch_args_migrated": False,
     "comfy_enable_manager": True,  # 装了内置 ComfyUI-Manager 依赖时自动加 --enable-manager
     # 显卡环境：""=NVIDIA（CUDA，默认）/ "rocm"=AMD（ROCm）；amd_gfx 是 A 卡架构（gfx1100 等），见 amd_rocm.py
     "gpu_backend": "",
@@ -167,7 +171,7 @@ INSTANCE_KEYS = (
     "info_reserved_vram_gb", "info_shared_vram_fallback", "info_model_hash_calc",
     "reserve_vram_gb", "unet_precision", "vae_precision", "text_enc_precision",
     "attention_impl", "fast_fp16", "pin_shared_memory", "expandable_segments",
-    "comfy_sage", "comfy_flash", "comfy_fast",
+    "comfy_sage", "comfy_flash", "comfy_fast", "comfy_triton_backend", "launch_args_migrated",
     "gpu_backend", "amd_gfx",
 )
 
@@ -1456,6 +1460,13 @@ def build_comfy_args(cfg):
         args.append("--use-flash-attention")
     if cfg.get("comfy_fast"):
         args.append("--fast")
+    try:
+        import launch_tuning
+        triton = launch_tuning.comfy_triton_arg(cfg)
+        if triton:
+            args.append(triton)
+    except Exception:
+        pass
     if cfg.get("autolaunch"):
         args.append("--auto-launch")
     # 内置 ComfyUI-Manager：依赖装好了（pip 包 comfyui_manager 在）就自动启用。

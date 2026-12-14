@@ -104,10 +104,72 @@
     try {
       fillControls();
       $("#s-branch").value = editCfg.webui_branch || "neo2";
+      if (!$("#s-c-triton").value) $("#s-c-triton").value = "auto";   // 旧配置里没有这一项
     } finally {
       building = false;
     }
     rebuildBranchDependent();
+    await loadTuning();
+  }
+
+  /* ---------- 降速提示条 +「自定义追加参数」快捷预设 ---------- */
+  let extraPresets = [];
+
+  function extraTokens() { return ($("#s-extra").value || "").trim().split(/\s+/).filter(Boolean); }
+
+  // 预设可以带值（--preview-method auto）：参数名在就算开着
+  function presetOn(arg) { return extraTokens().includes(arg.split(" ")[0]); }
+
+  // 从参数列表里拿掉某个参数，连同它后面跟着的值
+  function withoutArg(tokens, arg) {
+    const i = tokens.indexOf(arg.split(" ")[0]);
+    if (i < 0) return tokens;
+    let n = 1;
+    while (i + n < tokens.length && !tokens[i + n].startsWith("--")) n++;
+    return tokens.slice(0, i).concat(tokens.slice(i + n));
+  }
+
+  function syncChips() {
+    $$("#s-extra-chips .arg-chip").forEach((b) => b.classList.toggle("on", presetOn(b.dataset.arg)));
+  }
+
+  function renderChips() {
+    const box = $("#s-extra-chips");
+    box.innerHTML = extraPresets.map((p) =>
+      `<button type="button" class="arg-chip" data-arg="${App.esc(p.arg)}" title="${App.esc(p.title)}">${App.esc(p.label)}<code>${App.esc(p.arg)}</code></button>`).join("");
+    box.hidden = $("#s-extra-chips-hint").hidden = !extraPresets.length;
+    syncChips();
+  }
+
+  async function toggleChip(arg) {
+    const el = $("#s-extra");
+    const tokens = extraTokens();
+    el.value = (presetOn(arg) ? withoutArg(tokens, arg) : tokens.concat(arg.split(" "))).join(" ");
+    syncChips();
+    await saveKey(el);
+    await loadTuning();
+  }
+
+  function renderTuning(hints) {
+    $("#s-tune").hidden = !hints.length;
+    $("#s-tune-list").innerHTML = hints.map((h, i) =>
+      `<div class="tune-row"><span>${App.esc(h.text)}</span><button type="button" class="btn btn-xs" data-tune="${i}">${App.esc(h.fix_label)}</button></div>`).join("");
+    $$("#s-tune-list [data-tune]").forEach((b) => b.addEventListener("click", async () => {
+      const h = hints[+b.dataset.tune];
+      const r = await App.api.instance_config_update(editIid, h.fix);
+      if (r && r.ok === false) { App.toast(r.error || "配置保存失败", "error"); return; }
+      if (r && r.cmd_args != null && editingIsActive()) App.refreshCmdPreview(r.cmd_args);
+      await loadInstance();
+    }));
+  }
+
+  async function loadTuning() {
+    let r = null;
+    try { r = await App.api.launch_tuning(editIid); } catch (e) { r = null; }   // 后端太老没有这个接口：两块都不显示
+    const ok = r && r.ok !== false;
+    extraPresets = ok ? (r.presets || []) : [];
+    renderChips();
+    renderTuning(ok ? (r.hints || []) : []);
   }
 
   async function saveKey(el) {
@@ -359,7 +421,13 @@
           await saveKey(el);
           // 分支变化会影响参数生成和显隐，顺手重建（core 的全局绑定不覆盖本页）
           if (el.id === "s-branch") rebuildBranchDependent();
+          await loadTuning();
         });
+      });
+      $("#s-extra").addEventListener("input", syncChips);
+      $("#s-extra-chips").addEventListener("click", (e) => {
+        const b = e.target.closest(".arg-chip");
+        if (b) toggleChip(b.dataset.arg);
       });
 
       editIid = (App.state.instances && App.state.instances.active) || "";

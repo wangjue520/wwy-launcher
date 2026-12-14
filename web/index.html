@@ -170,6 +170,11 @@
           <select id="s-branch" data-cfg="webui_branch"></select>
         </div>
 
+        <div class="card tune-card" id="s-tune" hidden>
+          <div class="card-title">这些设置会拖慢出图<span class="card-title-hint">只是提醒：确实需要的话不用改</span></div>
+          <div id="s-tune-list"></div>
+        </div>
+
         <div class="card">
           <div class="card-title">性能设置<span class="card-title-hint">以下选项会真实生成命令行参数，Forge / ComfyUI 会真正识别</span></div>
           <div class="form-grid">
@@ -212,6 +217,15 @@
             <label class="chk-row"><input type="checkbox" id="s-c-sage" data-cfg="comfy_sage"><i></i><span>使用 Sage-Attention（--use-sage-attention），需要先在 ComfyUI 的环境里装好 sageattention</span></label>
             <label class="chk-row"><input type="checkbox" id="s-c-flash" data-cfg="comfy_flash"><i></i><span>使用 Flash-Attention（--use-flash-attention），需要先装好 flash-attn</span></label>
             <label class="chk-row"><input type="checkbox" id="s-c-fast" data-cfg="comfy_fast"><i></i><span>启用实验性加速（--fast），新显卡上可能更快，个别模型可能画质下降</span></label>
+            <div class="form-grid">
+              <label>Triton 内核</label>
+              <select id="s-c-triton" data-cfg="comfy_triton_backend">
+                <option value="auto">自动（推荐）：环境里装了 triton 就加 --enable-triton-backend</option>
+                <option value="on">开（--enable-triton-backend）</option>
+                <option value="off">关</option>
+              </select>
+            </div>
+            <div class="hint">int8 / ConvRot 这类量化模型要走 Triton 内核才跑得快，不加会慢好几倍，而 ComfyUI 自己默认不开。</div>
           </div>
 
           <div data-branch-hide="comfyui">
@@ -243,6 +257,8 @@
             <label>自定义追加参数</label>
             <input type="text" id="s-extra" data-cfg="extra_args" placeholder="其他想手动追加的命令行参数，用空格分隔">
           </div>
+          <div class="arg-chips" id="s-extra-chips" hidden></div>
+          <div class="hint" id="s-extra-chips-hint" hidden>常用参数：点一下加进「自定义追加参数」，再点一下去掉；鼠标停在上面看用途。</div>
         </div>
 
         <div class="card" data-branch-hide="comfyui">
