@@ -320,6 +320,9 @@ class RealLaunchTest(unittest.TestCase):
                 self.mock.patch.object(self.pmgr.webbrowser, "open", lambda url: None):
             res = r.start(self.comfy)
             self.assertTrue(res.get("ok"), res)
+            if os.name == "nt":   # 起来的进程已经向系统说明「不要当后台程序降速」
+                import proc_boost
+                self.assertEqual(proc_boost.state(r.proc.pid), (True, False))
             t0 = time.time()
             while r.running() and time.time() - t0 < 60:
                 time.sleep(0.2)
