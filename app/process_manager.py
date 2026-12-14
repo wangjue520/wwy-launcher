@@ -753,6 +753,14 @@ class InstanceRunner:
         except Exception as e:
             log(f"[启动器] 附加模型库参数失败（不影响启动）: {e}\n")
 
+        # 原启动脚本里的加速参数搬进实例配置（只搬一次）；ComfyUI 量化模型的 Triton 内核自动档
+        try:
+            import launch_tuning
+            launch_tuning.on_launch(self.api, self.iid, cfg, root, log,
+                                    [] if comfy else _override_bat_files(root))
+        except Exception as e:
+            log(f"[启动器] 检查启动参数失败（不影响启动）: {e}\n")
+
         try:
             import proxy_manager as pm
             purl = pm.current(self.api.cfg)
