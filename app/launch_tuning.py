@@ -3,7 +3,7 @@
 启动参数自动档：换成启动器以后出图不该变慢。
 
   - ComfyUI 环境里装了 triton、本体又认 --enable-triton-backend 时自动加上
-    （int8 / ConvRot 这类量化模型不加会慢好几倍，ComfyUI 自己默认不开）；
+    （int8 / ConvRot 这类量化模型不加，出图时间是 2 倍多：3090 上 U1.6 int8 两百万像素 8 步，加了 11.6 秒、不加 29 秒；ComfyUI 自己默认不开）；
   - 第一次用启动器启动某个实例时，把原来启动脚本（ComfyUI 的 run_nvidia_gpu.bat、
     WebUI 的 webui-user.bat / webui.settings.bat）里的加速参数搬进实例配置；
   - 找出会拖慢出图的设置，给「高级选项」页顶部的提示条用。
@@ -281,7 +281,7 @@ def on_launch(api, iid, cfg, root, log, override_bats=()):
             log("[启动器] 原来的启动脚本里带着这些加速参数，已经搬进这个实例的「高级选项」（只搬这一次，"
                 f"不想要可以在那里关掉）：{describe(changes)}\n")
     if cm.is_comfy(cfg) and triton_mode(cfg) == "auto" and comfy_triton_arg(cfg):
-        log("[启动器] 环境里装了 triton，已自动加上 --enable-triton-backend（int8 / ConvRot 等量化模型快好几倍）。"
+        log("[启动器] 环境里装了 triton，已自动加上 --enable-triton-backend（int8 / ConvRot 等量化模型不加的话出图时间是 2 倍多）。"
             "不想要：高级选项 → ComfyUI 加速 → Triton 内核 选「关」\n")
 
 
@@ -307,7 +307,7 @@ def hints(cfg, vram_mb=0):
 
     if comfy:
         if triton_mode(cfg) == "off" and TRITON_FLAG not in extra and triton_available(cfg):
-            add("triton_off", "环境里装了 triton，但「Triton 内核」选了关：int8 / ConvRot 这类量化模型会慢好几倍。",
+            add("triton_off", "环境里装了 triton，但「Triton 内核」选了关：int8 / ConvRot 这类量化模型出图时间会是 2 倍多。",
                 {"comfy_triton_backend": "auto"}, "改回自动")
         py = comfy_env(cfg)[1]
         if (not cfg.get("comfy_sage") and "--use-sage-attention" not in extra
@@ -341,7 +341,7 @@ def hints(cfg, vram_mb=0):
 # (参数, 按钮上的字, 鼠标停上去的说明)。已经有专门开关的（--fast、精度、显存模式等）不放这里
 _COMFY_PRESETS = [
     (TRITON_FLAG, "量化模型 Triton 加速",
-     "int8 / ConvRot 等量化模型走 Triton 内核，快好几倍。上面「Triton 内核」选自动时启动器会自己加，一般不用点"),
+     "int8 / ConvRot 等量化模型走 Triton 内核，不加的话出图时间是 2 倍多。上面「Triton 内核」选自动时启动器会自己加，一般不用点"),
     ("--disable-dynamic-vram", "关掉动态显存",
      "新版 ComfyUI 的动态显存管理出问题（爆显存、莫名变慢）时试试，改回按估算装载模型"),
     ("--disable-smart-memory", "出图后腾出显存",
