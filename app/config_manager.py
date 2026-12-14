@@ -102,7 +102,7 @@ DEFAULT_CONFIG = {
     "comfy_sage": False,          # --use-sage-attention
     "comfy_flash": False,         # --use-flash-attention
     "comfy_fast": False,          # --fast
-    # --enable-triton-backend：auto=环境里装了 triton 且本体认这个参数就加（量化模型不加会慢好几倍）/ on / off
+    # --enable-triton-backend：auto=环境里装了 triton 且本体认这个参数就加（量化模型不加，出图时间是 2 倍多）/ on / off
     "comfy_triton_backend": "auto",
     # 原启动脚本（run_nvidia_gpu.bat / webui-user.bat）里的加速参数搬过没有，见 launch_tuning.on_launch
     "launch_args_migrated": False,
