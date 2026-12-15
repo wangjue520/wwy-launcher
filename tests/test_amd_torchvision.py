@@ -224,6 +224,9 @@ class InstallTests(unittest.TestCase):
         # 直装回退只需查 torch 索引，测试中禁止访问真实 AMD 源。
         self.addCleanup(patch.stopall)
         patch("cuda_compat.python_tag", return_value="cp313").start()
+        # 「删掉 pip 卸不干净的残留目录」是真删：这里的 "python.exe" 会被 Windows 解析成正在跑测试的那个
+        # 解释器，不挡住的话会把它 site-packages 里真的 torchvision 删掉（用整合包的 Python 跑测试时出过这事）
+        self.purge = patch.object(api, "_purge_leftover_pkgs").start()
         patch.object(amd_rocm.Planner, "pick_torch_set", return_value=(
             "2.9.1+rocm7.1", {"torchvision": "==0.24.1", "torchaudio": "==2.9.1"})).start()
         patch.object(amd_rocm.Planner, "pair_pins", return_value={"torchvision": "==0.24.1"}).start()

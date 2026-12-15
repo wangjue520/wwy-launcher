@@ -28,6 +28,7 @@ from launcher_api import trainer as api_trainer
 from launcher_api import perf as api_perf
 from launcher_api import diag as api_diag
 from launcher_api import link as api_link
+from launcher_api import labs as api_labs
 from launcher_api.common import APP_DIR, DEPLOY_BRANCH_OPTIONS, _preview_reset_dir, SETTINGS_BRANCH_OPTIONS
 
 
@@ -142,6 +143,7 @@ class LauncherApi:
         self._wd14_tag_cancel = False
         self._wd14_proc = None
         self._caption = None             # 自然语言反推（vlm_caption_service.CaptionService，用到时才建）
+        self._vram_co = None             # 显存自动让路的协调器（vram_yield.Coordinator，用到时才建）
 
         # 图片信息
         self._meta_current = None        # 最近一次解析结果（展示层结构）
@@ -529,6 +531,7 @@ class LauncherApi:
         if not getattr(self, "_auto_pick_started", False):
             self._auto_pick_started = True
             api_link._link_init(self)      # 开着联动的话主机服务跟着启动
+            api_labs._vram_autostart(self)  # 实验室的「显存自动让路」开着的话，后台协调线程跟着启动
             self._spawn(lambda: api_instances._auto_pick_install(self), name="auto-pick-install")
             self._spawn(lambda: api_instances._ensure_shortcuts(self), name="shortcuts")
         # 每次打开 / 刷新页面都按目录重新认一遍各实例的类型，记录错了就在这里纠正，

@@ -22,6 +22,7 @@ import webbrowser
 import config_manager as cm
 import instance_detach as idt
 import pip_history
+import proc_boost
 
 WEBUI_ENTRY_SCRIPT = "webui.bat"
 
@@ -259,6 +260,14 @@ def _run_output(cmd, timeout):
     return cm.decode_process_output(r.stdout or b"")
 
 
+def _no_throttle(proc):
+    """没有窗口的进程会被 Windows 当后台程序降速（见 proc_boost）：起来就先说明不要降"""
+    try:
+        proc_boost.boost_handle(getattr(proc, "_handle", None))
+    except Exception:
+        pass
+
+
 def find_listening_pid(port):
     """返回正在 LISTEN 指定端口的进程 PID，找不到返回 None（仅 Windows）"""
     if os.name != "nt" or not port:
@@ -493,6 +502,9 @@ class InstanceRunner:
                 self.port = int(pm.group(1))
         self.set_status("ready", text, url=url)
         self._remember()
+        # WebUI 是 webui.bat 再起 python：真正出图的进程要等端口起来才找得到，这时再补一次
+        port = self.port
+        self.api._spawn(lambda: proc_boost.boost_pid(find_listening_pid(port)), name="proc-boost")
         pip_history.record_instance_async(self.api, self.iid,
                                           f"{self.label()} 启动过程中自己装 / 升级的（启动时会按 requirements 补装依赖）")
         if auto_open and self.remote_started:
@@ -753,6 +765,14 @@ class InstanceRunner:
         except Exception as e:
             log(f"[启动器] 附加模型库参数失败（不影响启动）: {e}\n")
 
+        # 原启动脚本里的加速参数搬进实例配置（只搬一次）；ComfyUI 量化模型的 Triton 内核自动档
+        try:
+            import launch_tuning
+            launch_tuning.on_launch(self.api, self.iid, cfg, root, log,
+                                    [] if comfy else _override_bat_files(root))
+        except Exception as e:
+            log(f"[启动器] 检查启动参数失败（不影响启动）: {e}\n")
+
         try:
             import proxy_manager as pm
             purl = pm.current(self.api.cfg)
@@ -833,10 +853,12 @@ class InstanceRunner:
         except OSError:
             path = out = None
         if out is None:
-            return subprocess.Popen(
+            proc = subprocess.Popen(
                 cmd, cwd=cwd, env=env,
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW, **kw)
+            _no_throttle(proc)
+            return proc
         try:
             proc = subprocess.Popen(
                 cmd, cwd=cwd, env=env,
@@ -846,6 +868,7 @@ class InstanceRunner:
             out.close()             # 子进程拿到的是它自己那份句柄
         proc.stdout = idt.TailReader(path, lambda: proc.poll() is None)
         self.log_path = path
+        _no_throttle(proc)
         return proc
 
     # ---------------------------------------------------------- 重启后接回 ----

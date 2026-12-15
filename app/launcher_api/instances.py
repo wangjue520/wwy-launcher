@@ -3,11 +3,14 @@
 实例管理：登记、改名、删除、自动找安装。
 """
 import os
+import subprocess
 
 import config_manager as cm
+import launch_tuning
 import lora_trainer as lt
 
 from launcher_api import deploy_comfy as api_deploy_comfy
+from launcher_api import perf as api_perf
 from launcher_api import trainer as api_trainer
 
 
@@ -20,7 +23,8 @@ def _guess_forge_branch(root):
 # ---------------------------------------------------------- 自动找安装 ----
 
 def _api_detect_installs(self, refresh=False):
-    """这台电脑上找到的 WebUI / ComfyUI 安装（扫描一次后缓存，refresh=True 重扫）"""
+    """这台电脑上找到的 WebUI / ComfyUI 安装（扫描一次后缓存，refresh=True 重扫）。
+    每条带 current（是当前实例的目录）、added / instance（已经是哪个实例了，实例管理页只列还没添加的）"""
     import install_finder
     if refresh or self._installs_cache is None:
         try:
@@ -28,7 +32,13 @@ def _api_detect_installs(self, refresh=False):
         except Exception:
             self._installs_cache = []
     cur = (self.cfg.get("webui_root") or "").strip()
-    items = [dict(i, current=bool(cur) and api_deploy_comfy._same_path(i["path"], cur)) for i in self._installs_cache]
+    insts = [(i.get("webui_root") or "", i.get("name") or "") for i in self.cfg.get("instances") or []]
+    insts = [(r, n) for r, n in insts if r.strip()]
+    items = []
+    for i in self._installs_cache:
+        owner = next((n for r, n in insts if api_deploy_comfy._same_install(r, i["path"])), None)
+        items.append(dict(i, current=bool(cur) and api_deploy_comfy._same_path(i["path"], cur),
+                          added=owner is not None, instance=owner or ""))
     return {"ok": True, "installs": items, "new_machine": bool(self.cfg.get("_new_machine"))}
 
 
@@ -265,6 +275,39 @@ def _api_set_hidden_pages(self, pages):
     return {"ok": True, "hidden_pages": self.cfg["hidden_pages"]}
 
 
+_VRAM_MB = None
+
+
+def _total_vram_mb():
+    """第一块 N 卡的总显存（MiB），查一次缓存；没有 N 卡或查不到返回 0"""
+    global _VRAM_MB
+    if _VRAM_MB is None:
+        _VRAM_MB = 0
+        exe = api_perf._find_nvidia_smi()
+        if exe:
+            try:
+                r = subprocess.run([exe, "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+                                   capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=4,
+                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                _VRAM_MB = int(float((r.stdout or "").strip().splitlines()[0]))
+            except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+                _VRAM_MB = 0
+    return _VRAM_MB
+
+
+def _api_launch_tuning(self, iid):
+    """高级选项页：这个实例有哪些设置会拖慢出图（顶部提示条）、「自定义追加参数」能用哪些快捷预设"""
+    cfg = cm.instance_cfg(self.cfg, iid)
+    if cfg is None:
+        return {"ok": False, "error": "实例不存在"}
+    try:
+        hints = launch_tuning.hints(cfg, _total_vram_mb())
+        presets = launch_tuning.extra_presets(cfg)
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+    return {"ok": True, "iid": iid, "hints": hints, "presets": presets}
+
+
 # 挂到 LauncherApi 上的方法：前端的 window.pywebview.api.<名字> → 这里的函数（launcher_api/__init__.py 统一挂）
 API = {
     "detect_installs": _api_detect_installs,
@@ -275,6 +318,7 @@ API = {
     "instance_switch": _api_instance_switch,
     "instance_config_get": _api_instance_config_get,
     "instance_config_update": _api_instance_config_update,
+    "launch_tuning": _api_launch_tuning,
     "set_multi_ui": _api_set_multi_ui,
     "set_hidden_pages": _api_set_hidden_pages,
 }

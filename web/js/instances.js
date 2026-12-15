@@ -73,6 +73,7 @@
     applyMulti();
     updateGlobalStatus();
     scheduleMissingCheck();
+    scheduleFound();
   }
 
   async function refresh() {
@@ -357,17 +358,54 @@
     }
   }
 
-  async function addInstance() {
-    const r = await App.api.choose_directory("选择已有的 ComfyUI、WebUI 或 LoRA 训练器的安装目录", "");
-    if (!r || !r.ok || !r.path) return;
+  /* ---------- 这台电脑上还找到的安装：还没加进启动器的，点一下添加为实例 ---------- */
+  let foundTimer = 0;
+  function scheduleFound() {   // 实例列表一变就要重画（刚添加的那条要消失），状态事件来得密，攒一下
+    clearTimeout(foundTimer);
+    foundTimer = setTimeout(() => renderFound(false), 250);
+  }
+
+  async function renderFound(rescan) {
+    const box = $("#inst-found");
+    if (!box || !App.api.detect_installs) return;
+    const hint = $("#inst-found-hint");
+    const btn = $("#inst-found-rescan");
+    if (rescan) { btn.disabled = true; hint.textContent = "正在查找…（各个盘都会看一遍，可能要十几秒）"; }
+    let r;
+    try { r = await App.api.detect_installs(!!rescan); } catch (e) { r = null; }
+    btn.disabled = false;
+    if (!r) { hint.textContent = "查找失败"; return; }
+    const all = r.installs || [];
+    const items = all.filter((i) => !i.added);
+    hint.textContent = items.length ? "" : (all.length ? "找到的安装都已经添加了" : "没有找到别的安装；装在不常见位置的，点上面的「添加已有安装」手动选");
+    box.innerHTML = items.map((i, n) => `
+      <div class="found-row">
+        <span class="ic-kind" data-kind="${App.esc(i.kind || "")}">${App.esc(i.label)}</span>
+        <span class="fd-path" title="${App.esc(i.path)}">${App.esc(i.path)}</span>
+        <button class="btn btn-xs btn-accent" data-found="${n}">添加为实例</button>
+      </div>`).join("");
+    box.querySelectorAll("[data-found]").forEach((b) => b.addEventListener("click", async () => {
+      b.disabled = true;
+      await addPath(items[+b.dataset.found].path);
+      b.disabled = false;
+    }));
+  }
+
+  async function addPath(path) {
     try {
-      const a = await App.api.instance_add(r.path);
+      const a = await App.api.instance_add(path);
       if (a && a.ok === false) { App.toast(a.error || "添加失败", "error", 6000); return; }
       if (a.trainer) { App.toast("已添加 LoRA 训练器，在「一键启动」页启动", "ok"); return; }
       const added = (a.instances || []).find((x) => x.id === a.id);
       App.toast(`已添加实例「${added ? added.name : ""}」`, "ok");
       setInstances(a);
     } catch (e) { App.toast("添加失败：" + e.message, "error"); }
+  }
+
+  async function addInstance() {
+    const r = await App.api.choose_directory("选择已有的 ComfyUI、WebUI 或 LoRA 训练器的安装目录", "");
+    if (!r || !r.ok || !r.path) return;
+    await addPath(r.path);
   }
 
   /* ---------- 共享模型库 ---------- */
@@ -465,6 +503,7 @@
     init(state) {
       $("#inst-switch-select").addEventListener("change", (e) => switchTo(e.target.value));
       $("#inst-add").addEventListener("click", addInstance);
+      $("#inst-found-rescan").addEventListener("click", () => renderFound(true));
       $("#inst-deploy").addEventListener("click", () => App.showPage("deploy"));
       $("#inst-versions").addEventListener("click", () => App.openVersions(""));
       // 在资源管理器里删掉实例文件夹再切回来：刷新一下实例列表，马上能看到「目录已删除」
