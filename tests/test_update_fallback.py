@@ -53,9 +53,9 @@ class UpdateFallbackTest(unittest.TestCase):
 
     def test_version_numbering(self):
         # 每个大版本从自己的起点提交起算，三位补零；旧提交按它当时的大版本显示，不会算出负数
-        self.assertEqual((updater.BASE_COUNT, updater.BASE_VERSION), (240, "4.0"))
-        self.assertEqual(updater.version_of(240), "4.0.000")
-        self.assertEqual(updater.version_of(239), "3.2.018")
+        self.assertEqual((updater.BASE_COUNT, updater.BASE_VERSION), (241, "4.0"))
+        self.assertEqual(updater.version_of(241), "4.0.000")
+        self.assertEqual(updater.version_of(240), "3.2.019")
         self.assertEqual(updater.version_of(221), "3.2.000")
         self.assertEqual(updater.version_of(228), "3.2.007")
         self.assertEqual(updater.version_of(219), "3.1.041")       # 3.1 最后一版仍显示成 3.1.041
