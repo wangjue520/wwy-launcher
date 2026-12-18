@@ -70,13 +70,28 @@
   -webkit-mask-composite: xor; mask-composite: exclude;
 }
 [data-ui-tone="figure"][data-ui-theme="liquid-dark"] .lg-hot::after { opacity: 1; }
-/* 折射卡片：外缘透亮能看见弯折，往里渐变成压暗的底，字才清楚 */
-[data-ui-tone="figure"][data-ui-theme="liquid-dark"] :is(.card, .inst-card).lg-refract { background-color: rgba(6, 10, 27, .24); }
-[data-ui-tone="figure"][data-ui-theme="liquid-dark"] :is(.card, .inst-card).lg-refract::before {
+/* 不用实时模糊：壁纸本来就是虚的，隔着半透明的底看跟模糊过差不多，但实时模糊每帧都要重算，
+   出图占满显卡时会把整个界面拖慢。只有滚动时的标题胶囊、提示条、弹窗后面会压着字，留着普通模糊 */
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] :is(#sidebar, #lg-topglass, .card, .card-flat, .inst-card, .out-filters, .drop-banner, .ext-item, .console-wrap, .out-detail) {
+  -webkit-backdrop-filter: none; backdrop-filter: none;
+  isolation: isolate;                           /* 去掉模糊后仍要自成一层，否则里面压暗的 ::before 会跑到底色后面 */
+}
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] #main.lg-condensed #lg-topglass { -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); }
+/* 玻璃：贴边的色散是一张现成的九宫格贴图（media/glass-*.png，红绿蓝错开一点，左上偏冷、右下偏暖），
+   四角不变形、四边拉伸。跟后面的画面无关，滚动、重建卡片都不用重算，也就不会闪 */
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] :is(#sidebar, .card, .inst-card) { border: 0 solid transparent; border-image: url("../media/glass-card.png") 64 / 32px stretch; }
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] #sidebar { border-image: url("../media/glass-side.png") 88 / 44px stretch; }
+/* 卡片外缘透亮，往里渐变成压暗的底，字才清楚；侧栏窄长，这样会显出一个方块，所以整块均匀 */
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] :is(.card, .inst-card) { background-color: rgba(6, 12, 32, .24); }
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] :is(.card, .inst-card)::before {
   content: ""; display: block; position: absolute; inset: 11px; width: auto; height: auto; margin: 0; border: 0;
   z-index: -1; pointer-events: none; border-radius: 16px; opacity: 1;
-  background: rgba(6, 10, 27, .66); filter: blur(8px);
+  background: rgba(6, 12, 32, .66); filter: blur(9px);
 }
+/* 糊过的壁纸：只在启动页以外淡入，字符点阵不会从文字后面透出来 */
+#lg-soft { display: none; }
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] #lg-soft { display: block !important; position: fixed; inset: 0; width: 100%; height: 100%; z-index: 0; pointer-events: none; opacity: 1; transition: opacity .45s; }
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] body:has(#page-launch.active) #lg-soft { opacity: 0; }
 /* 宽屏时运行日志占了右半边，透一点才看得到后面的人像 */
 [data-ui-tone="figure"][data-ui-theme="liquid-dark"] #page-launch .console-wrap { background-color: rgba(6, 10, 27, .5); }
 

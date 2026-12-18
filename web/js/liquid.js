@@ -4,7 +4,7 @@
  *     玻璃要有东西可「折射」，糊成一片的背景只能看出毛玻璃
  *  2. 边缘折射：给每块浮在上层的玻璃（侧栏、页头胶囊、提示条）按它自己的
  *     尺寸生成一张圆角矩形位移图：中间完全透明不变形，只在边缘一圈把背后的
- *     画面往里「弯」，三个颜色通道弯的程度略有不同（色散）。
+ *     画面往里「弯」，三个颜色通道弯的程度略有不同（色散）。剪影款壁纸不动，折射和色散是一张现成的贴图，不实时算。
  *     WebView2 / Chrome 支持 backdrop-filter: url(#滤镜)；不支持时退回普通模糊
  *  3. 侧栏透镜：选中项变化时，一颗玻璃胶囊用弹簧动画「流」到新位置，
  *     始终在文字下面，文字本身不动、不变粗（之前浮到文字上折射会让字抽动）
@@ -63,7 +63,7 @@
   }
   function render(dt) {
     t += dt;
-    if (isFigure()) { window.LiquidFigure.render(ctx, CW, CH, t, .62); return; }
+    if (isFigure()) { drawFigure(); return; }
     var pal = isDark() ? PAL.dark : PAL.light, W = CW, H = CH;
     var g = ctx.createLinearGradient(0, 0, W, H);
     g.addColorStop(0, pal.bg[0]); g.addColorStop(1, pal.bg[1]);
@@ -91,12 +91,24 @@
     }
     ctx.restore();
   }
+  // 剪影是静止的一张画：只在换尺寸时画一次。壁纸一动，上面每块玻璃都要整块重算，
+  // 4K 屏加上正在出图时界面会掉到二十几帧
+  var soft = null;           // 整张糊掉的那份，盖在清楚的上面；离开启动页时淡入（liquid-figure.css）
+  var soft = null;           // 整张糊掉的那份，盖在清楚的上面；离开启动页时淡入（liquid-figure.css）
+  function drawFigure() {
+    window.LiquidFigure.render(ctx, CW, CH, 0, .62);
+    if (!soft) { soft = document.createElement("canvas"); soft.id = "lg-soft"; soft.hidden = true; canvas.after(soft); }
+    var q = 6, w = soft.width = Math.ceil(innerWidth / q), h = soft.height = Math.ceil(innerHeight / q);
+    var c = soft.getContext("2d");
+    c.imageSmoothingQuality = "high";
+    c.drawImage(canvas, 0, 0, w, h);          // 先垫一张不糊的，四边才不会糊成透明
+    c.filter = "blur(" + 16 / q + "px)"; c.drawImage(canvas, 0, 0, w, h); c.filter = "none";
+  }
   function loop(now) {
     raf = 0;
-    if (!on) return;
-    // 约 25fps，壁纸动得很慢，够了；剪影更慢，11fps，窗口不在前台时停住，不和出图抢显卡
-    var figure = isFigure();
-    if (!document.hidden && !(figure && !document.hasFocus()) && now - lastT > (figure ? 90 : 40)) {
+    if (!on || isFigure()) return;
+    // 约 25fps，壁纸动得很慢，够了
+    if (!document.hidden && now - lastT > 40) {
       render(Math.min(.1, (now - lastT) / 1000));
       lastT = now;
     }
@@ -116,7 +128,10 @@
     sizeCanvas();
     lastT = performance.now();
     render(0);
-    if (!reduce && !raf) raf = requestAnimationFrame(loop);
+    startLoop();
+  }
+  function startLoop() {
+    if (on && !reduce && !raf && !isFigure()) { lastT = performance.now(); raf = requestAnimationFrame(loop); }
   }
   function stopBg() {
     if (raf) cancelAnimationFrame(raf);
@@ -239,11 +254,6 @@
       if (!gl.el.isConnected || !on) continue;
       var w = Math.round(gl.el.offsetWidth), h = Math.round(gl.el.offsetHeight);
       if (w < 8 || h < 8 || (w === gl.w && h === gl.h)) continue;
-      if (gl.opt === THICK.card && w * h > MAX_CARD) {
-        gl.el.style.removeProperty("backdrop-filter"); gl.el.style.removeProperty("-webkit-backdrop-filter");
-        gl.w = gl.h = 0;
-        continue;
-      }
       buildFilter(gl, w, h);
     }
   }
@@ -272,38 +282,11 @@
     bar: { radius: 26, bezel: 26, blur: 1.6, post: "saturate(var(--lg-sat, 1.8)) brightness(1.04)" },
     toast: { radius: 22, bezel: 20, blur: .5, post: "saturate(1.6)" },
   };
-  // 「剪影」款的玻璃更厚：边缘弯得更多（edge 不能到 .5，否则画面会对折），红绿蓝错开得更开（disp）
-  function thick(o) { return Object.assign({}, o, { edge: .42, disp: .17 }); }
-  var THICK = { card: thick({ radius: 22, bezel: 22, blur: 2.2, post: "saturate(1.35) brightness(1.12)" }) };
-  ["sidebar", "bar", "toast"].forEach(function (k) { THICK[k] = thick(OPT[k]); });
-  var MAX_CARD = 620000;     // 太大的卡片（像素面积）不做折射，只有边缘的彩色高光
   function glassAll() {
-    var o = isFigure() ? THICK : OPT;
-    glassify(document.getElementById("sidebar"), o.sidebar);
-    glassify(ensureTopGlass(), o.bar);
-    document.querySelectorAll("#toasts .toast").forEach(function (t) { glassify(t, o.toast); });
-    if (isFigure()) glassCards();
-  }
-  // 启动页和实例页的卡片也是折射玻璃（只有剪影款；其他页字多、压得暗，折射看不出来，不浪费显卡）
-  var CARDS = "#page-launch .inst-card, #page-launch .card, #page-instances .inst-row";
-  function glassCards() {
-    for (var i = glassList.length - 1; i >= 0; i--) if (!glassList[i].el.isConnected) unglassify(glassList[i]);
-    document.querySelectorAll(CARDS).forEach(function (c) { glassify(c, THICK.card); });
-  }
-  var cardObs = null;
-  function watchCards() {
-    if (cardObs) return;
-    cardObs = new MutationObserver(function (recs) {
-      if (!on || !isFigure()) return;
-      var hit = recs.some(function (r) {
-        return [].some.call(r.addedNodes, function (n) { return n.nodeType === 1 && (n.matches(CARDS) || n.querySelector(CARDS)); });
-      });
-      if (hit) glassCards();
-    });
-    ["page-launch", "page-instances"].forEach(function (id) {
-      var p = document.getElementById(id);
-      if (p) cardObs.observe(p, { childList: true, subtree: true });
-    });
+    if (isFigure()) { ensureTopGlass(); return; }   // 剪影款的玻璃是现成的贴图（liquid-figure.css），不实时折射
+    glassify(document.getElementById("sidebar"), OPT.sidebar);
+    glassify(ensureTopGlass(), OPT.bar);
+    document.querySelectorAll("#toasts .toast").forEach(function (t) { glassify(t, OPT.toast); });
   }
 
   // 提示条是动态加的，加进来就给它玻璃，移走就回收滤镜
@@ -312,8 +295,8 @@
     var box = document.getElementById("toasts");
     if (!box || toastObs) return;
     toastObs = new MutationObserver(function () {
-      if (!on) return;
-      box.querySelectorAll(".toast").forEach(function (t) { glassify(t, (isFigure() ? THICK : OPT).toast); });
+      if (!on || isFigure()) return;
+      box.querySelectorAll(".toast").forEach(function (t) { glassify(t, OPT.toast); });
       for (var i = glassList.length - 1; i >= 0; i--) if (!glassList[i].el.isConnected) unglassify(glassList[i]);
     });
     toastObs.observe(box, { childList: true });
@@ -434,14 +417,13 @@
     // 深色 ↔ 剪影：玻璃厚度不同，拆掉重做
     if (on && want && figure !== wasFigure) { unglassAll(); glassAll(); }
     wasFigure = figure;
-    if (want === on) { if (on) { moveLens(); sizeCanvas(); render(0); } return; }
+    if (want === on) { if (on) { moveLens(); sizeCanvas(); render(0); startLoop(); } return; }
     on = want;
     if (on) {
       startBg();
       watchNav();
       watchScroll();
       watchToasts();
-      watchCards();
       glassAll();
       if (lens) lens.hidden = false;
       if (topGlass) topGlass.hidden = false;
@@ -459,8 +441,9 @@
 
   document.addEventListener("pointermove", onMove, { passive: true });
   document.addEventListener("visibilitychange", function () {
-    if (on && !document.hidden && !raf && !reduce) { lastT = performance.now(); raf = requestAnimationFrame(loop); }
+    if (!document.hidden) startLoop();
   });
+  // 页面浮上来的动画放完，卡片才到最终位置
   window.addEventListener("wwy-theme", function () { setTimeout(sync, 0); });
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", sync);
   else sync();
