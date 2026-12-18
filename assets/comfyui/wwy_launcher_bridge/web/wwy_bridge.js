@@ -170,14 +170,81 @@ async function loadItem(item) {
     return { ok: true, text: `已在 ComfyUI 新开工作流「${name}」`, ...miss };
 }
 
+const done = new Map();      // 同一份工作流只载入一次，重复收到就把上次的结果再回一遍
 async function handleLoad(item) {
     if (!item || !item.id) return;
-    let res;
+    let res = done.get(item.id);
+    if (res) {
+        api.fetchApi("/wwy_bridge/ack", { method: "POST", body: JSON.stringify({ id: item.id, ...res }) }).catch(() => {});
+        return;
+    }
     try { res = await loadItem(item); } catch (err) { res = { ok: false, text: String(err?.message || err) }; }
     if (res.ok) {
         try { app.extensionManager?.toast?.add?.({ severity: "success", summary: "WWY 启动器", detail: res.text, life: 4000 }); } catch (e) { /* 老版本没有 toast */ }
     }
+    done.set(item.id, res);
     api.fetchApi("/wwy_bridge/ack", { method: "POST", body: JSON.stringify({ id: item.id, ...res }) }).catch(() => {});
+}
+
+// ---- 仙宫云：工作流由启动器在本机直接递过来，不绕云端（本机 ComfyUI 走上面的 websocket，不用这段）----
+// 开着几个标签页时只让最后用过的那个去取（浏览器对同一地址最多 6 个连接，每页挂一个会互相堵死）
+let focused = document.hasFocus() ? Date.now() : 0;
+let steal = false, abort = null, queue = null;
+function touch() {
+    focused = Date.now();
+    if (abort) return;
+    steal = true;
+    if (queue) queue.abort();      // 正在排队：别等了，直接接过来
+}
+window.addEventListener("focus", touch);
+document.addEventListener("pointerdown", touch, { passive: true, capture: true });
+async function poll(url) {
+    const ask = async () => {
+        abort = new AbortController();
+        try { return await fetch(url + "?t=" + focused, { cache: "no-store", signal: abort.signal }); }
+        finally { abort = null; }
+    };
+    if (!navigator.locks) return ask();
+    queue = steal ? null : new AbortController();
+    const opt = steal ? { steal: true } : { signal: queue.signal };
+    steal = false;
+    try {
+        return await navigator.locks.request("wwy-launcher-bridge", opt, ask);
+    } catch (e) {
+        if (e && e.name === "AbortError") { if (abort) abort.abort(); return null; }   // 让给了别的标签页
+        throw e;
+    }
+}
+
+function offerReload() {
+    const el = document.createElement("button");
+    el.textContent = "WWY 启动器：界面有更新，点这里重新载入（先保存工作流）";
+    el.style.cssText = "position:fixed;right:18px;bottom:18px;z-index:99999;padding:10px 14px;border:0;border-radius:8px;" +
+        "font-size:14px;cursor:pointer;background:#1e3a8a;color:#dbeafe;";
+    el.onclick = () => location.reload();
+    document.body.appendChild(el);
+    setTimeout(() => el.remove(), 60000);
+}
+
+async function pollLoop() {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    for (let fails = 0; ;) {
+        let item = null;
+        try {
+            const r = await poll(api.apiURL("/wwy_bridge/poll"));
+            if (!r) { await wait(300); continue; }
+            if (r.status === 404) { await wait(30000); continue; }
+            item = (await r.json())?.item;
+            fails = 0;
+        } catch (e) {
+            await wait(Math.min(4000, 1000 * ++fails));
+            continue;
+        }
+        if (!item) continue;
+        if (item.op === "refresh") { try { await app.refreshComboInNodes?.(); } catch (e) { /* 下次按 R 也行 */ } continue; }
+        if (item.op === "reload") { offerReload(); continue; }
+        await handleLoad(item);
+    }
 }
 
 api.addEventListener("wwy_bridge_load", (e) => handleLoad(e.detail || {}));
@@ -191,6 +258,7 @@ app.registerExtension({
                 const r = await api.fetchApi("/wwy_bridge/pending");
                 const d = await r.json();
                 if (d?.item) handleLoad(d.item);
+                if (d?.poll) pollLoop();
             } catch (e) { /* 插件是旧版 / 没有待载入的 */ }
         }, 800);
     },

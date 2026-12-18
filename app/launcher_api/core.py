@@ -532,6 +532,7 @@ class LauncherApi:
             self._auto_pick_started = True
             api_link._link_init(self)      # 开着联动的话主机服务跟着启动
             api_labs._vram_autostart(self)  # 实验室的「显存自动让路」开着的话，后台协调线程跟着启动
+            api_labs._cloud_autostart(self)  # 实验室的「仙宫云」开着但组件缺了（换了环境）就补装
             self._spawn(lambda: api_instances._auto_pick_install(self), name="auto-pick-install")
             self._spawn(lambda: api_instances._ensure_shortcuts(self), name="shortcuts")
         # 每次打开 / 刷新页面都按目录重新认一遍各实例的类型，记录错了就在这里纠正，

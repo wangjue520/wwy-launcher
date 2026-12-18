@@ -1,0 +1,118 @@
+/* 液态玻璃 · 剪影：叠在 liquid.css 的深色款上，只换颜色和透明度。
+   壁纸是深海军蓝底 + 一处暖光，所以材质偏蓝、比深色款更透，让剪影能从卡片后面透出来 */
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] {
+  --lg-sat: 1.15;                               /* 壁纸本身够浓，玻璃不再提饱和度 */
+  --lg-tint: rgba(5, 9, 26, .42);
+  --lg-tint-bar: rgba(5, 9, 26, .56);
+  --lg-veil: rgba(0, 1, 14, .14);
+  --lg-mat: rgba(6, 10, 27, .74);
+  --lg-mat-2: rgba(10, 16, 36, .96);
+  --m-bg: #010114;
+  --m-text-2: #d5dbe6;
+  --m-text-3: #b3bdcd;
+  --m-fill: rgba(140, 168, 214, .17);
+  --m-fill-2: rgba(140, 168, 214, .27);
+  --m-sunken: rgba(120, 150, 200, .13);
+  --m-border: rgba(190, 212, 245, .12);
+  --m-border-2: rgba(190, 212, 245, .07);
+}
+
+/* 启动页保持通透；其他页面字多，多压一层暗，落在亮光上的小字才看得清 */
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] #layout { background: var(--lg-veil); transition: background-color .45s; }
+/* 压暗层铺满整个窗口（含侧栏背后），不然侧栏和内容区之间会有一条竖边 */
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] #main { background: transparent; }
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] #layout:not(:has(#page-launch.active)) {
+  --lg-veil: rgba(0, 1, 14, .54);
+  --lg-mat: rgba(6, 10, 27, .66);
+}
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] .btn:disabled { color: #8f9bb0; }
+
+/* 开屏：同一组颜色，深蓝里透出一点暖光 */
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] #splash.sp-liquid {
+  --lq-base: #010114; --lq-glass: rgba(14, 22, 46, .46);
+  --lq-b1: #0f2d50; --lq-b2: #071230; --lq-b3: #643a26; --lq-b4: #4a592a;
+}
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] .lq-b:is(.b3, .b4) { width: 22vmax; height: 18vmax; opacity: .8; }
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] .lq-b.b3 { left: 40%; bottom: 46%; }
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] .lq-b.b4 { right: 30%; bottom: 44%; }
+
+/* ============================================================
+   边缘色散 + 厚度
+   · 折射由 js/liquid.js 做（启动页、实例页的卡片，侧栏，标题胶囊）：边缘一圈把背后画面往里弯，
+     红绿蓝错开一点，亮光经过边缘时会分出彩边
+   · 这里画的是玻璃自己的棱：左上受光偏冷，右下透光偏暖，都很淡
+   ============================================================ */
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] {
+  --lg-prism:
+    inset .6px .6px 0 -.2px rgba(255, 255, 255, .2),
+    inset -.6px -.6px 0 -.2px rgba(255, 255, 255, .07),
+    inset 3px 4px 7px -5px rgba(170, 215, 255, .26),
+    inset -3px -4px 8px -6px rgba(255, 196, 160, .16);
+  --lg-lift: 0 12px 30px -14px rgba(0, 0, 8, .6);
+  --m-shadow: var(--lg-prism), var(--lg-lift);
+  --lg-drop: var(--lg-lift);
+}
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] :is(#sidebar, #lg-topglass, .toast, #modal) { box-shadow: var(--lg-prism), var(--lg-lift); }
+/* 选中的导航项：小一号的棱；按钮只留一丝顶光 */
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] #lg-lens {
+  box-shadow: inset .6px .6px 0 -.2px rgba(255, 255, 255, .28), inset 2px 2px 5px -3px rgba(170, 215, 255, .3), 0 3px 10px rgba(0, 0, 8, .3);
+}
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] .btn:not(:disabled, :focus-visible) { box-shadow: inset 0 .7px 0 -.2px rgba(255, 255, 255, .18); }
+/* 高光以白为主，彩色只在左上、右下两个转角露一点；长边基本看不见，指针靠近的那段才亮 */
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] :is(#sidebar, #lg-topglass, .card, .inst-card, .drop-banner, .ext-item)::after {
+  content: ""; display: block; position: absolute; inset: 0; width: auto; height: auto; margin: 0; border: 0;
+  border-radius: inherit; padding: 1px; pointer-events: none; z-index: 3; opacity: .7; transition: opacity .4s;
+  background:
+    radial-gradient(160px circle at var(--lg-mx, -300px) var(--lg-my, -300px), rgba(255, 255, 255, .5), rgba(170, 225, 255, .16) 50%, transparent 74%),
+    radial-gradient(150px 90px at 0 0, rgba(255, 255, 255, .62), rgba(120, 216, 255, .34) 34%, rgba(150, 130, 255, .16) 62%, transparent),
+    radial-gradient(150px 90px at 100% 100%, rgba(255, 255, 255, .36), rgba(255, 190, 120, .22) 36%, rgba(255, 120, 120, .12) 64%, transparent);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor; mask-composite: exclude;
+}
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] .lg-hot::after { opacity: 1; }
+/* 折射卡片：外缘透亮能看见弯折，往里渐变成压暗的底，字才清楚 */
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] :is(.card, .inst-card).lg-refract { background-color: rgba(6, 10, 27, .24); }
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] :is(.card, .inst-card).lg-refract::before {
+  content: ""; display: block; position: absolute; inset: 11px; width: auto; height: auto; margin: 0; border: 0;
+  z-index: -1; pointer-events: none; border-radius: 16px; opacity: 1;
+  background: rgba(6, 10, 27, .66); filter: blur(8px);
+}
+/* 宽屏时运行日志占了右半边，透一点才看得到后面的人像 */
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] #page-launch .console-wrap { background-color: rgba(6, 10, 27, .5); }
+
+/* ============================================================
+   文字：深底上的浅色字会发胖，所以整体降一档字重，靠字号和明暗分层次
+   字号只有五级：30 页名 / 15 卡片标题 / 13 正文和按钮 / 12 说明 / 11 标签
+   字重只有两种：400 正文，500 标题和选中项。中文不收字距
+   ============================================================ */
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] { --m-text: #eef2f8; --m-text-2: #cdd5e2; --m-text-3: #9ba8bd; --m-accent: #2c6fcf; --m-accent-hover: #245fb4; --m-accent-text: #a3c8f7; }
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] body { font-size: 13px; letter-spacing: 0; line-height: 1.6; font-weight: 400; }
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] #page-title { font-size: 30px; font-weight: 500; letter-spacing: .01em; }
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] #layout :is(.card-title, .brand-name, .ic-name, .link-key, .out-count) { font-size: 15px; font-weight: 500; letter-spacing: .01em; }
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] #layout :is(.sub-title, summary, .console-head, .console-head > span, .drop-banner b, .about-v, .up-change-title, .card b, .ext-name, .ext-folder, .of-title, .env-label) { font-size: 13px; font-weight: 500; letter-spacing: .01em; }
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] #layout :is(.nav-item, .btn, .btn-lg, .cat-item, label, .data-table td, input, select, textarea, .remote-add, .about-k, .col-item, .col-item > span, li, .drop-area span) { font-size: 13px; letter-spacing: .01em; }
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] #layout :is(.nav-item, .cat-item, .btn) { font-weight: 400; }
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] #layout :is(.nav-item.active, .cat-item.active, .btn-primary, .btn-accent, .btn-success, .x-mode-tab.on) { font-weight: 500; }
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] #layout .x-mode-tab { font-size: 13px; letter-spacing: .04em; }
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] #layout .x-mode-tab:not(.on) { font-weight: 400; }
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] #layout :is(.card-title-hint, .hint, .brand-sub, .data-table th, .chip, .status-pill, .status-pill span, .btn-sm, .btn-xs, .ic-root, .db-target, .lp-addr, .code-box, .arg-chip, .of-empty, .ext-target-path, .ext-ver-txt, .ext-ver-txt > *, .up-change-meta, .ext-group, output) { font-size: 12px; letter-spacing: .01em; }
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] #layout :is(.data-table th, .card-title-hint, .hint, .ic-root) { font-weight: 400; color: var(--m-text-3); }
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] #layout :is(.nav-tag, .pm-t, .pm-label, .pm-val, .ic-kind, .ic-cur, .brand-ver, .lab-since, .link-sub, .drop-banner em, .tag, .col-item em, .ext-status, .of-inst-head, .deploy-nodes-group) { font-size: 11px; font-weight: 400; letter-spacing: .02em; }
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] #layout :is(.pm-val, .ic-root, .lp-addr, .db-target, .about-qq) { font-family: var(--lg-font); }
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] #layout .ic-kind { background: rgba(150, 178, 222, .14); color: #c6d3e8; }
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] #layout :is(.brand-sub, .pm-label, .pm-t) { color: var(--m-text-3); }
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] #layout :is(.pm-val, .data-table td.dim, .of-inst-head, output) { font-variant-numeric: tabular-nums; }
+/* 大小不折行；日期最多折成「日期 / 时间」两行，不在连字符处断开 */
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] #page-models .data-table :is(td, th) { padding-left: 8px; padding-right: 8px; }
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] #page-models .data-table :is(td, th):first-child { padding-left: 14px; }
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] #page-models .data-table td.dim { white-space: nowrap; }
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] #page-models .data-table td.dim.md-date { white-space: normal; min-width: 88px; font-size: 12px; }
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] .md-date span { white-space: nowrap; }
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] #layout .nav-item { line-height: 1.5; }
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] #layout :is(.ext-ver-txt b, .ext-group, output, .ir-grid *, .x-machine b, .x-machine code) { font-weight: 500; }
+
+/* 侧栏顶部只留文字：亮蓝方块太抢眼。名字和下面的导航图标左对齐，说明和版本并成一行 */
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] .brand-logo { display: none; }
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] .brand { padding: 10px 24px 14px 34px; }
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] .brand-text { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; }
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] #layout .brand-name { flex: 0 0 100%; font-size: 18px; line-height: 1.5; }

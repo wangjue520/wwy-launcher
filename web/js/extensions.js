@@ -22,6 +22,8 @@
   const INTRO_INSTALLED_FORGE = "这个实例里装的所有扩展：启动器装的、你在 WebUI「扩展」页自己装的都在这里。可以「检查插件更新」后一键更新，点「版本…」换成任意历史版本或回滚，也可以停用 / 卸载（卸载会放进回收站）。改完重启 WebUI 生效。";
   const INTRO_INSTALLED_COMFY = "这个实例里装的所有节点：启动器装的、ComfyUI-Manager 装的、你自己 clone 的都在这里。Manager 从注册表装的节点（标「注册表版」）按注册表的版本号更新 / 换版本，和 git 装的一样能回滚；换版本后会自动重装依赖。卸载会放进回收站。改完重启 ComfyUI 生效。";
 
+  const remote=()=>!!App.cloud?.enabled();
+  let epoch=0;
   let log = null;
   let items = [];
   let others = [];
@@ -155,6 +157,15 @@
   }
 
   function renderInstalled(box) {
+    if(remote()){
+      const list=others.filter(o=>matchFilter(o.folder));
+      const button=(name,move,text)=>'<button class="btn btn-xs" data-act="cloud" data-move="'+move+'" data-name="'+App.esc(name)+'">'+text+'</button>';
+      box.innerHTML=list.map(o=>'<div class="ext-item ext-other"><span class="ext-body"><b class="ext-name">'+App.esc(o.folder)+'</b></span>'+
+        (last.comfy?button(o.folder,"toggle",o.folder.endsWith(".disabled")?"启用":"停用"):"")+button(o.folder,"remove","卸载")+'</div>').join("")||
+        '<div class="hint">'+App.esc(last?.message||"没有匹配的插件")+'</div>';
+      for(const name of last.removed||[])box.insertAdjacentHTML("beforeend",'<div class="ext-item"><span class="ext-body">'+App.esc(name)+' · 已移出</span>'+button(name,"restore","恢复")+'</div>');
+      return;
+    }
     let n = 0;
     const known = items.filter((it) => (it.repos || []).length &&
       matchFilter(it.name, it.desc, ...(it.repos || []).map((r) => r.folder)));
@@ -198,6 +209,7 @@
     $("#ext-intro").textContent = view === "installed"
       ? (comfy ? INTRO_INSTALLED_COMFY : INTRO_INSTALLED_FORGE)
       : (comfy ? INTRO_COMFY : INTRO_FORGE);
+    if(remote())$("#ext-intro").textContent="安装后重启应用生效。首次运行前请确认镜像已有所需依赖。";
     if (view === "installed") renderInstalled(box);
     else renderCatalog(box);
     if (installing) setInstalling(true);
@@ -221,7 +233,7 @@
       : "搜 WebUI 官方扩展索引（和 WebUI「扩展 → 可下载」同一个列表）";
 
     // 多个实例时才出现切换框
-    const list = (App.instances && App.instances.instances) || [];
+    const list = remote()?[]:(App.instances && App.instances.instances) || [];
     const sel = $("#ext-target-sel");
     if (list.length > 1) {
       sel.innerHTML = list.map((i) =>
@@ -236,6 +248,12 @@
     }
 
     const warn = $("#ext-target-warn");
+    if(remote()){
+      warn.hidden=true;
+      $("#ext-find-hint").textContent="输入名称搜索，或粘贴可信 GitHub 仓库地址";
+      $("#ext-target-path").textContent=t.target_dir||"";
+      return;
+    }
     const msgs = [];
     if (r.comfy && t.running) {
       msgs.push(`「${t.name}」正在运行：安装 / 更新节点要往它的 Python 环境里装依赖，运行中会因为文件被占用而失败。请先在「一键启动」页停止它。`);
@@ -247,12 +265,28 @@
     warn.hidden = !msgs.length;
   }
 
+  document.getElementById("ext-up-plugin")?.addEventListener("click",()=>App.cloud?.uploadPlugin?.());
+  document.getElementById("ext-up-script")?.addEventListener("click",()=>App.cloud?.uploadScript?.());
   async function refresh() {
+    const n=++epoch;
+    if(remote()){
+      view="installed";items=[];others=[];results=null;renderResults();
+      const t={name:App.cloud.label(),kind_label:App.cloud.kind(),id:App.cloud.iid()};
+      last={target:t,comfy:App.cloud.kind()==="comfy",has_root:true,message:"读取中…"};
+      renderTarget(last);render();
+      const r=App.cloud.online()?await App.cloud.run("plugins",{},true):{error:"请先启动实例"};
+      if(n!==epoch||!remote()||t.id!==App.cloud.iid())return;
+      others=(r?.plugins||[]).map(folder=>({folder}));
+      items=r?.items||[];last.groups=r?.groups||{};last.removed=r?.removed||[];
+      t.target_dir=r?.directory;last.message=r?.error||"没有已安装的插件";
+      renderTarget(last);render();return;
+    }
     try {
       // 选中的目标实例被删了 → 回到当前实例
-      const list = (App.instances && App.instances.instances) || [];
+      const list = remote()?[]:(App.instances && App.instances.instances) || [];
       if (targetId && !list.some((i) => i.id === targetId)) targetId = "";
       const r = await App.api.ext_list(targetId || null);
+      if(n!==epoch||remote())return;
       const prevKind = last && last.target && last.target.id;
       last = r || {};
       items = (r && r.items) || [];
@@ -407,7 +441,7 @@
     if (!results) { box.innerHTML = ""; return; }
     if (results.url) {
       box.innerHTML = `<div class="ext-item ext-hit"><span class="ext-body"><span class="ext-name">${App.esc(results.folder || "")}</span>` +
-        `<div class="ext-desc">按地址安装：${App.esc(results.url)}（git clone${last && last.comfy ? "，再用这个实例的 Python 装依赖" : ""}）</div></span>` +
+        `<div class="ext-desc">按地址安装：${App.esc(results.url)}（git clone${!remote() && last && last.comfy ? "，再用这个实例的 Python 装依赖" : ""}）</div></span>` +
         `<span class="ext-hit-btns"><button class="btn btn-xs btn-accent" data-act="url-install">安装</button></span></div>`;
       return;
     }
@@ -437,8 +471,10 @@
     btn.disabled = true;
     $("#ext-results").innerHTML = '<div class="hint">正在搜索…</div>';
     let r;
-    try { r = await App.api.ext_search(q, targetId || null); } catch (e) { r = { ok: false, error: e.message }; }
+    const gen=epoch;
+    try { r = remote()?await App.cloud.run("search_plugins",{q},true):await App.api.ext_search(q, targetId || null); } catch (e) { r = { ok: false, error: e.message }; }
     btn.disabled = installing;
+    if(gen!==epoch)return;
     if (!r || r.ok === false) {
       results = null;
       $("#ext-results").innerHTML = `<div class="hint" data-status="bad">${App.esc((r && r.error) || "搜索失败")}</div>`;
@@ -450,6 +486,14 @@
   }
 
   async function installHit(it) {
+    if(remote()){
+      if(!it.url)return App.toast("该条目未提供 GitHub 地址","error");
+      const target=App.cloud.iid();
+      if(await App.confirm("安装插件",it.url+" → "+App.cloud.label()+"。仅安装可信代码，重启后生效。","开始安装")&&remote()&&target===App.cloud.iid()){
+        const result=await App.cloud.run("plugin",{url:it.url});if(result?.ok)refresh();
+      }
+      return;
+    }
     const t = (last && last.target) || {};
     const comfy = !!(last && last.comfy);
     const ok = await App.confirm("安装插件",
@@ -512,6 +556,14 @@
         const b = e.target.closest("[data-act]");
         if (!b) return;
         e.preventDefault();
+        if(remote()){
+          if(b.dataset.act!=="cloud")return;
+          const target=App.cloud.iid();
+          if(await App.confirm(b.textContent+"插件",App.cloud.label()+" · "+b.dataset.name+"。卸载只移到备份目录，可恢复。更改将在重启应用后生效。","确定")&&remote()&&target===App.cloud.iid()){
+            if((await App.cloud.run("plugin_move",{name:b.dataset.name,action:b.dataset.move}))?.ok)refresh();
+          }
+          return;
+        }
         e.stopPropagation();
         if (installing) return;
         const act = b.dataset.act;
@@ -561,6 +613,14 @@
         const ids = Array.from(document.querySelectorAll('#ext-list input[type="checkbox"]:checked'))
           .map((el) => el.dataset.id);
         if (!ids.length) { App.toast("先勾选要安装的项目", "error"); return; }
+        if(remote()){
+          const target=App.cloud.iid(), plugins=items.filter(x=>ids.includes(x.id));
+          if(!await App.confirm("确认安装",App.cloud.label()+"\n"+plugins.map(x=>x.name).join("、")+"\n仅安装可信仓库。请核对节点依赖并重启应用。","开始安装"))return;
+          for(const it of plugins){
+            if(!remote()||target!==App.cloud.iid()||!(await App.cloud.run("plugin",{url:it.url}))?.ok)break;
+          }
+          refresh();return;
+        }
         const t = (last && last.target) || {};
         const ok = await App.confirm("确认安装",
           `将安装 ${ids.length} 项到：\n${t.name || ""}（${t.kind_label || ""}）\n${t.target_dir || ""}` +

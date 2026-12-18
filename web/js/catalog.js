@@ -31,7 +31,7 @@
   function curVer() {
     return S.model && (S.model.versions.find((v) => v.id === S.version) || S.model.versions[0]);
   }
-  function fileState(vid, cid, oid) { return S.files[`${vid}/${cid}/${oid}`] || {}; }
+  function fileState(vid, cid, oid) { if (App.cloud?.enabled()) return {}; return S.files[`${vid}/${cid}/${oid}`] || {}; }
   function isActive() {
     return S.running && S.active && S.model && S.active.model === S.model.id && S.active.version === S.version;
   }
@@ -113,6 +113,7 @@
   }
 
   function hwText(ver) {
+    if (App.cloud?.enabled()) return {text:"下载至仙宫云 · 请按云端显存选择精度，推荐值基于本机。", status:""};
     const i = S.info;
     const parts = [];
     if (i.gpu) parts.push(i.gpu.replace(/^NVIDIA\s+(GeForce\s+)?/i, "") + (i.vram_gb ? ` ${i.vram_gb} GB 显存` : ""));
@@ -176,7 +177,7 @@
     sEl.textContent = st === "error" && err ? "失败：" + err : (STATE_TEXT[st] || "");
     row.querySelector(".h3-size").textContent = GB(o.size);
     row.querySelector(".h3-name").textContent = o.file;
-    const where = S.where[`${ver.id}/${comp.id}`];
+    const where = App.cloud?.enabled() ? "仙宫云 · 按类型分配" : S.where[`${ver.id}/${comp.id}`];
     row.querySelector(".mc-where").textContent = where ? "→ " + where : "";
     let issue = o.issue || "";
     if (!issue && o.fmt === "gguf" && S.info.kind === "comfyui" && !S.info.gguf_node) issue = "要先装 ComfyUI-GGUF 插件";
@@ -229,11 +230,11 @@
       if (opt.fmt === "gguf") gguf = true;
     });
     let t = n ? `还要下载 ${n} 个文件，共 ${GB(need)}` : "选中的文件都已经下好了";
-    if (n && S.diskFree != null) t += `　·　模型盘剩余 ${GB(S.diskFree)}`;
+    if (n && !App.cloud?.enabled() && S.diskFree != null) t += `　·　模型盘剩余 ${GB(S.diskFree)}`;
     if (n && gguf && S.info.kind === "comfyui" && !S.info.gguf_node) t += "　·　选了 GGUF：ComfyUI 要先在「插件管理」装 ComfyUI-GGUF";
     const el = $("#mc-total");
     el.textContent = t;
-    el.dataset.status = n && S.diskFree != null && S.diskFree < need + 2 * 1073741824 ? "bad" : "";
+    el.dataset.status = n && !App.cloud?.enabled() && S.diskFree != null && S.diskFree < need + 2 * 1073741824 ? "bad" : "";
     $("#mc-start").disabled = S.running || !n;
   }
 
@@ -261,6 +262,9 @@
     const ver = curVer();
     const sel = selection();
     if (!sel.length) return;
+    if (App.cloud?.enabled()) {
+      return App.cloud.transfer("catalog", {items:sel.map(({comp,opt})=>({model:S.model.id, version:ver.id, comp:comp.id, option:opt.id}))});
+    }
     if (!ver.supported) {
       const ok = await App.confirm("当前实例用不了这个模型",
         `${S.info.kind_label || "当前实例"} 用不了 ${S.model.name}${ver.ui.length ? "（支持：" + ver.ui.join(" / ") + "）" : ""}。\n\n` +

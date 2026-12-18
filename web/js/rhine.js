@@ -110,7 +110,8 @@
 
   /* ---------- 页面列表（与目录一致：隐藏的不算） ---------- */
   function pages() {
-    return Array.prototype.filter.call(document.querySelectorAll("#nav .nav-item"), function (b) { return !b.hidden; })
+    // 以实际显示为准：仙宫云模式用样式把「实例管理」显示出来，它的 hidden 属性还在
+    return Array.prototype.filter.call(document.querySelectorAll("#nav .nav-item"), function (b) { return getComputedStyle(b).display !== "none"; })
       .map(function (b) { return { id: b.dataset.page, cn: (b.querySelector("span") || b).textContent.trim() }; });
   }
   function curPage() { return (window.App && App.currentPage) || "launch"; }
@@ -383,6 +384,9 @@
       var no = new MutationObserver(function () { syncFiles(); });
       no.observe(nav, { attributes: true, subtree: true, attributeFilter: ["hidden"] });
       b.obs.push(no);
+      var bo = new MutationObserver(function () { syncFiles(); });   // 本地 ⇄ 仙宫云（body.x-mode）会改变显示的目录
+      bo.observe(document.body, { attributes: true, attributeFilter: ["class"] });
+      b.obs.push(bo);
     }
     var gs = $("global-status");
     if (gs) {

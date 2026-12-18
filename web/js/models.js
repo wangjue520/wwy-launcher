@@ -5,6 +5,42 @@
   const $ = (s) => document.querySelector(s);
   const $$ = (s) => Array.from(document.querySelectorAll(s));
 
+
+  const remote = () => !!App.cloud?.modelView?.();
+  let readId=0, indexId=0;
+  async function remoteCategories(){
+    const types=[
+      ["LoRA","LoRA","loras","Lora"],["大模型","Checkpoint","checkpoints","Stable-diffusion"],
+      ["DiT","DiffusionModel","diffusion_models","Stable-diffusion"],["文本编码器","TextEncoder","text_encoders","text_encoder"],
+      ["VAE","VAE","vae","VAE"],["ControlNet","ControlNet","controlnet","ControlNet"],
+      ["放大模型","Upscaler","upscale_models","ESRGAN"],["Embedding","Embedding","embeddings","embeddings"]
+    ];
+    const comfy=App.cloud.kind()==="comfy", id=App.cloud.iid();
+    const rows=types.filter(([_,type])=>comfy||!["DiffusionModel","Embedding"].includes(type)).map(([label,role,a,b])=>({
+      label,role,is_lora:role==="LoRA",folder:comfy?a:b,files:[]}));
+    const empty={categories:rows};
+    if(!App.cloud.online())return {...empty,error:"实例未运行，请先启动"};
+    const r=await App.cloud.run("model_index",{},true);
+    if(id!==App.cloud.iid()||!r?.ok)return {...empty,error:r?.error||"正在处理另一项任务，请刷新"};
+    for(const [stamp,rel,size] of r.entries||[]){
+      const [first,...parts]=rel.split("/");
+      let c=rows.find(x=>x.folder.toLowerCase()===first.toLowerCase());
+      if(!c){c={label:parts.length?first:"其他",folder:parts.length?first:"",files:[]};rows.push(c);}
+      const date=new Date(stamp*1000);
+      c.files.push({path:r.key+"/"+rel,remotePath:rel,rel:parts.join("/")||rel,size,size_text:App.fmtBytes(size),base:c.label,
+        mtime_text:date.toLocaleString(),mtime:stamp,cloud:id});
+    }
+    for(const c of rows)c.path=r.directory+"/"+c.folder;
+    return empty;
+  }
+  async function importRemote(paths){
+    const cat=categories[curCat];
+    if(!cat?.role)return App.toast("请先选择对应的模型分类","error");
+    const result=await App.cloud.upload(paths,cat.role);
+    if(result?.ok&&remote())App.pages.models.reloadAll();
+  }
+
+
   let categories = [];     // [{label, is_lora, path}]
   let curCat = -1;
   let curIsLora = false;
@@ -187,9 +223,9 @@
         <td>${colsOf(f.path).length ? '<span class="md-star" title="在收藏夹里">★</span>' : ""}${App.esc(f.rel)}</td>
         <td class="dim">${App.esc(f.base || "未知")}</td>
         <td class="dim">${App.esc(f.size_text)}</td>
-        <td class="dim">${App.esc(f.mtime_text)}</td>
+        <td class="dim md-date">${String(f.mtime_text || "").split(" ").map((x) => `<span>${App.esc(x)}</span>`).join(" ")}</td>
         <td class="row-actions">` +
-        `<button class="btn btn-xs" data-act="reveal" title="在资源管理器中定位" data-local-only>定位</button>` +
+        `<button class="btn btn-xs" data-act="reveal" data-local-only>${f.cloud?"下载到本机":"定位"}</button>` +
         `<button class="btn btn-xs" data-act="copy" title="复制文件名（不含后缀）">复制名</button>` +
         (curIsLora ? `<button class="btn btn-xs" data-act="lora" title="复制 &lt;lora:名字:1&gt; 调用格式">复制lora</button>` : "") +
         `</td>
@@ -224,7 +260,7 @@
         `<div class="md-cap"><b>${colsOf(f.path).length ? '<span class="md-star">★</span>' : ""}${App.esc(name)}</b>` +
         `<span>${App.esc([f.base || "未知", sub].filter(Boolean).join(" · "))}</span></div></div>`;
     }).join("");
-    if (!rows.length) return;
+    if (!rows.length || remote()) return;
     gridObserver = new IntersectionObserver((ents) => {
       ents.forEach((en) => {
         if (!en.isIntersecting) return;
@@ -313,25 +349,51 @@
     const f = files.find((x) => x.path === path);
     if (!f) return;
     const stem = f.rel.replace(/\.[^.]+$/, "");
-    if (act === "reveal") App.api.reveal_in_explorer(f.path);
+    if (act === "reveal") f.cloud ? App.cloud.pull(f.remotePath,null,"models") : App.api.reveal_in_explorer(f.path);
     else if (act === "copy") App.copy(stem, "已复制文件名");
     // 子文件夹里的 LoRA：<lora:Anima\画风\xxx:1> WebUI 认不出，只要文件名
     else if (act === "lora") App.copy(App.loraTag(f.rel, 1), "已复制 LoRA 调用格式");
   }
 
+  async function cloudDetail(op="model_detail",words=""){
+    const file=selected;
+    if(!file?.cloud||file.cloud!==App.cloud.iid())return;
+    const r=await App.cloud.run(op,{rel:file.remotePath,words},op==="model_detail");
+    if(file!==selected||!remote()||file.cloud!==App.cloud.iid())return;
+    const d=r?.detail||{},info=$("#md-detail");
+    info.innerHTML=kv([["文件",file.rel],["路径",file.remotePath],["大小",file.size_text],["时间",file.mtime_text],
+      ["模型",d.modelName],["类型",d.modelType],["基础模型",d.baseModel],["版本",d.versionName]]);
+    if(!r?.ok){info.append(r?.error||"读取中，请稍后重试");return;}
+    if(typeof d.preview==="string"&&/^[\w+/=]+$/.test(d.preview)){
+      const img=new Image();img.src="data:image/png;base64,"+d.preview;$("#md-preview").replaceChildren(img);
+    }
+    const edit=document.createElement("textarea"),save=document.createElement("button");
+    edit.rows=3;edit.placeholder="手动输入触发词，每行一组";
+    edit.value=Array.isArray(d.trainedWords)?d.trainedWords.join("\n"):"";
+    save.className="btn btn-xs";save.textContent="保存触发词";
+    save.onclick=()=>{if(file===selected)cloudDetail("model_words",edit.value);};
+    info.append(edit,save);
+  }
   async function selectRow(path, tr) {
     selected = files.find((f) => f.path === path) || null;
     markSelected();
     ["#md-open", "#md-dl", "#md-copy-name", "#md-hash-lookup", "#md-delete", "#md-preview-set"].forEach((s) => ($(s).disabled = !selected));
     $("#md-preview-del").disabled = true;
-    $("#md-copy-lora").disabled = !selected || !curIsLora;
+    $("#x-lora").disabled = $("#md-copy-lora").disabled = !selected || !curIsLora;
     renderDetailCols();
 
     const detail = $("#md-detail");
+    if(selected?.cloud){
+      detail.textContent="正在读取模型信息…";
+      $("#md-preview").textContent=selected.rel;
+      $("#md-open").textContent="下载到本机";
+      return cloudDetail();
+    }
+    $("#md-open").textContent="在资源管理器中定位";
     detail.innerHTML = '<span class="dim">读取中…</span>';
     try {
       const d = await App.api.models_detail(path);
-      renderDetail(d);
+      if(selected?.path===path&&!remote())renderDetail(d);
     } catch (e) {
       detail.innerHTML = `<span class="dim">读取失败：${App.esc(e.message)}</span>`;
     }
@@ -471,10 +533,12 @@
     $("#md-preview").innerHTML = "<span>选中文件后这里显示预览图</span>";
     selected = null;
     renderDetailCols();
-    ["#md-open", "#md-dl", "#md-copy-name", "#md-copy-lora", "#md-hash-lookup", "#md-delete",
+    ["#md-open", "#md-dl", "#md-copy-name", "#md-copy-lora", "#x-lora", "#md-hash-lookup", "#md-delete",
       "#md-preview-set", "#md-preview-del"].forEach((s) => ($(s).disabled = true));
     try {
-      const r = await App.api.models_list(idx);
+      const n=++readId,c=categories[idx];
+      const r=remote()?{files:c.files||[],is_lora:c.is_lora}:await App.api.models_list(idx);
+      if(n!==readId||c!==categories[idx])return;
       if (r && r.ok === false) { $("#md-count").textContent = r.error || "读取失败"; return; }
       files = r.files || [];
       curIsLora = !!r.is_lora;
@@ -631,6 +695,7 @@
 
   /* ---------- 预览图 ---------- */
   async function setPreview(src, b64) {
+    if(remote())return;
     if (!selected) { App.toast("先在列表里选中一个模型", "error"); return; }
     const target = selected.path;
     try {
@@ -730,7 +795,14 @@
     init() {
       const reloadAll = () => {
         // 刷新分类列表（根目录可能刚设置/更换过），再刷新当前类别
-        App.api.models_categories().then((r) => {
+        const n=++indexId;
+        ++readId;selected=null;files=[];categories=[];
+        $("#md-cats").replaceChildren(); $("#md-detail").replaceChildren();$("#md-grid").replaceChildren();
+        $("#md-files tbody").replaceChildren();$("#md-preview").textContent="";$("#md-count").textContent="读取中…";
+        $("#md-col").value="";$("#md-base").value="";
+        $("#md-open").textContent=remote()?"下载到本机":"在资源管理器中定位";
+        (remote()?remoteCategories():App.api.models_categories()).then((r) => {
+          if(n!==indexId)return;
           categories = (r && r.categories) || [];
           isLibrary = !!(r && r.library);
           const box = $("#md-cats");
@@ -743,6 +815,7 @@
             box.appendChild(el);
           });
           if (categories.length) loadCat(Math.min(Math.max(curCat, 0), categories.length - 1));
+          if(r?.error)$("#md-count").textContent=r.error;
         }).catch((e) => App.toast("读取模型目录失败：" + e.message, "error"));
       };
       App.pages.models.reloadAll = reloadAll;
@@ -883,7 +956,7 @@
         renderTable();
       }));
 
-      $("#md-open").addEventListener("click", () => selected && App.api.reveal_in_explorer(selected.path));
+      $("#md-open").addEventListener("click", () => selected && rowAction("reveal",selected.path));
       // 联动：控制远程主机时把主机上的模型（连同预览图、Civitai 信息）下载到这台电脑
       $("#md-dl").addEventListener("click", async () => {
         if (!selected) return;
@@ -894,6 +967,9 @@
         if (!selected) return;
         App.copy(selected.rel.replace(/\.[^.]+$/, ""), "已复制文件名");
       });
+      $("#x-lora").addEventListener("click", () => {
+        if (selected&&!selected.cloud) App.cloud.upload([selected.path], "LoRA");
+      });
       $("#md-copy-lora").addEventListener("click", () => {
         if (!selected) return;
         App.copy(App.loraTag(selected.rel, 1), "已复制 LoRA 调用格式");
@@ -901,6 +977,7 @@
 
       $("#md-hash-lookup").addEventListener("click", async () => {
         if (!selected) return;
+        if(selected.cloud)return cloudDetail("model_hash");
         try {
           const r = await App.api.models_hash_lookup(selected.path);
           if (r && r.ok === false) App.toast(r.error || "查询失败", "error");
@@ -914,6 +991,7 @@
           "删除", true);
         if (!yes) return;
         try {
+          if(remote()||selected?.cloud)return;
           const r = await App.api.models_delete(selected.path);
           if (r && r.ok) { App.toast("已删除", "ok"); loadCat(curCat); }
           else App.toast((r && r.error) || "删除失败", "error");
@@ -963,9 +1041,9 @@
     },
 
     // core.js bindFileDrop：放下的一瞬间先给反馈（拿路径要一点时间），失败时收起
-    onDropStart(n) { if (!importing && !organizing) setPreparing(true, n); },
+    onDropStart(n) { if (!remote()&&!importing && !organizing) setPreparing(true, n); },
     onDropFail() { setPreparing(false); },
-    onDropped(paths) { handleDrop(paths); },
+    onDropped(paths) { return remote()?importRemote(paths):handleDrop(paths); },
 
     onShow() {
       // 切回本页时刷新分类（根目录可能刚在别的页面改过）

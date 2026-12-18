@@ -10,6 +10,7 @@
 <link rel="stylesheet" href="themes/vector-scene.css">
 <link rel="stylesheet" href="themes/bauform-base.css">
 <link rel="stylesheet" href="themes/endfield-splash.css">
+<link rel="stylesheet" href="cloud.css">
 </head>
 <body>
 
@@ -93,6 +94,11 @@
 
       <!-- ======== 一键启动 ======== -->
       <section class="page" id="page-launch">
+        <div id="x-switch" data-local-only hidden>
+          <button id="x-local" class="x-mode-tab on" type="button">本地</button><button id="x-cloud" class="x-mode-tab" type="button">仙宫云</button>
+          <span id="x-summary">使用本机显卡与模型库</span>
+        </div>
+        <div id="x-panel" hidden data-local-only></div>
         <!-- 多实例：所有实例的状态卡片 -->
         <div class="inst-cards" id="launch-instances" hidden></div>
         <!-- LoRA 训练器：部署好之后才出现（trainer.js） -->
@@ -728,7 +734,7 @@
         </div>
 
         <div class="card">
-          <div class="card-title">保存位置<span class="card-title-hint">获取信息后按选中文件的类型自动填入对应文件夹（主模型 / 文本编码器 / VAE 各放各的）；手动改过就以你填的为准</span></div>
+          <div class="card-title" id="x-local-dest">保存位置<span class="card-title-hint">获取信息后按选中文件的类型自动填入对应文件夹（主模型 / 文本编码器 / VAE 各放各的）；手动改过就以你填的为准</span></div>
           <div class="row">
             <input type="text" id="cv-dest" placeholder="选择/获取信息后会自动填入根目录下对应的模型文件夹">
             <button class="btn" id="cv-browse">浏览…</button>
@@ -813,6 +819,7 @@
             <div class="detail-actions">
               <button class="btn btn-xs" id="md-open" disabled title="在资源管理器中定位" data-local-only>在资源管理器中定位</button>
               <button class="btn btn-xs btn-accent" id="md-dl" disabled title="连同预览图和 Civitai 信息一起下载到这台电脑" data-remote-only>下载到本机</button>
+              <button class="btn btn-xs" id="x-lora" disabled data-local-only>发送 LoRA 到仙宫云</button>
               <button class="btn btn-xs" id="md-copy-name" disabled title="复制文件名（不含后缀）">复制文件名</button>
               <button class="btn btn-xs btn-accent" id="md-copy-lora" disabled title="复制 &lt;lora:名字:1&gt; 调用格式">复制 lora 调用格式</button>
               <button class="btn btn-xs" id="md-hash-lookup" disabled title="按哈希查询并补全信息（先查 Civitai，查不到再查 liblib）">哈希查询补全信息</button>
@@ -841,6 +848,11 @@
             <button class="btn btn-accent" id="ext-q-go">搜索</button>
           </div>
           <div id="ext-results"></div>
+          <div class="row x-cloud-only ext-upload-row">
+            <span class="hint">从本机上传：</span>
+            <button class="btn btn-sm" id="ext-up-plugin" title="选一个插件文件夹，整个传到云端插件目录（ComfyUI 的 custom_nodes / WebUI 的 extensions）">上传本地插件（文件夹）</button>
+            <button class="btn btn-sm" id="ext-up-script" title="选单个 .py 文件：WebUI 放进 scripts 目录，ComfyUI 放进 custom_nodes 作为单文件节点">上传本地脚本（.py）</button>
+          </div>
         </div>
         <div class="row ext-viewbar">
           <span class="chips ext-view" id="ext-view">
@@ -1094,6 +1106,7 @@
       <!-- ======== 实例管理（多实例） ======== -->
       <section class="page" id="page-instances">
         <div class="hint hint-block">每个实例就是一套 ComfyUI 或 WebUI 安装，可以同时运行（端口自动错开）。侧栏顶部可以切换「当前实例」：一键启动、插件管理、模型管理这几页都针对当前实例；「高级选项」页顶部可以单独选择要设置的实例，不用切来切去。部署新的实例也在这里（装了第二个实例后，侧栏的「环境部署」会自动收进本页）。要更新 / 切换 / 回滚 WebUI 或 ComfyUI 的版本，点实例下面或「部署新的实例」旁边的「版本管理…」。同一块显卡同时跑两个实例很容易爆显存，请留意。</div>
+        <div class="action-row"><button class="btn btn-sm" id="inst-refresh" title="重新读取本地实例状态 (F5)">刷新实例</button><span id="inst-refresh-status" class="hint" role="status"></span></div>
         <div id="inst-list"></div>
         <!-- LoRA 训练器：不是实例，单独一行（trainer.js） -->
         <div id="inst-trainer"></div>
@@ -1157,9 +1170,9 @@
                 <button class="chip" data-kind="other">其他</button>
               </div>
             </div>
-            <div class="of-group" id="of-inst-group" hidden>
-              <div class="of-title">来源实例</div>
-              <select id="of-inst"><option value="">全部实例</option></select>
+            <div class="of-group" id="of-inst-group">
+              <div class="of-title">实例<span class="of-note" id="of-sync-note"></span></div>
+              <div class="col-list" id="of-insts"></div>
             </div>
             <div class="of-group">
               <div class="of-title">收藏夹<button class="btn btn-xs" id="of-col-new">新建</button></div>
@@ -1325,6 +1338,7 @@
 <script src="js/splash.js"></script>
 <script src="js/mock.js"></script>
 <script src="js/core.js"></script>
+<script src="js/cloud.js"></script>
 <script src="js/launch.js"></script>
 <script src="js/settings.js"></script>
 <script src="js/deploy.js"></script>
@@ -1344,6 +1358,7 @@
 <script src="js/outputs.js"></script>
 <script src="js/diagnose.js"></script>
 <script src="js/perfmon.js"></script>
+<script src="js/liquid-figure.js"></script>
 <script src="js/liquid.js"></script>
 <script src="js/dissoc.js"></script>
 <script src="js/neumorph.js"></script>

@@ -70,7 +70,28 @@
     });
   }
 
-  function editingIsActive() { return editIid && editIid === App.instances.active; }
+  /* 仙宫云模式：这一页改的是云端当前实例的启动配置，读写走 cloud_request；本地实例和侧栏的「当前实例」都不动 */
+  function cloudTarget() {
+    const t = App.cloud && App.cloud.configTarget && App.cloud.configTarget();
+    return t && t.iid ? t : null;
+  }
+  function cfgGet(iid) {
+    const c = cloudTarget();
+    return c ? App.api.cloud_request("config_get", { iid: c.iid }) : App.api.instance_config_get(iid);
+  }
+  async function cfgUpdate(iid, values) {
+    const c = cloudTarget();
+    if (!c) return App.api.instance_config_update(iid, values);
+    const r = await App.api.cloud_request("config_update", { iid: c.iid, values });
+    App.cloud.configSaved && App.cloud.configSaved(c.iid, r);
+    return r;
+  }
+  function tuningGet(iid) {
+    const c = cloudTarget();
+    return c ? App.api.cloud_request("tuning", { iid: c.iid }) : App.api.launch_tuning(iid);
+  }
+
+  function editingIsActive() { return !cloudTarget() && editIid && editIid === App.instances.active; }
 
   function syncSelector() {
     const card = $("#s-instance-card");
@@ -91,9 +112,18 @@
   }
 
   async function loadInstance() {
-    if (!editIid) return;
-    try {
-      const r = await App.api.instance_config_get(editIid);
+    const cloud = cloudTarget();
+    if (cloud) {
+      // 后端还没有 config_get：云端模式退回旧的「目录、端口与启动参数」表单
+      let r = null;
+      try { r = await cfgGet(cloud.iid); } catch (e) { r = null; }
+      const ok = !!(r && r.ok !== false && r.config);
+      App.cloud.configSupported && App.cloud.configSupported(ok, cloud.iid, r);
+      if (!ok) return;
+      editCfg = r.config;
+    } else if (!editIid) return;
+    else try {
+      const r = await cfgGet(editIid);
       if (!r || r.ok === false) return;
       editCfg = r.config || {};
     } catch (e) {
@@ -156,7 +186,7 @@
       `<div class="tune-row"><span>${App.esc(h.text)}</span><button type="button" class="btn btn-xs" data-tune="${i}">${App.esc(h.fix_label)}</button></div>`).join("");
     $$("#s-tune-list [data-tune]").forEach((b) => b.addEventListener("click", async () => {
       const h = hints[+b.dataset.tune];
-      const r = await App.api.instance_config_update(editIid, h.fix);
+      const r = await cfgUpdate(editIid, h.fix);
       if (r && r.ok === false) { App.toast(r.error || "配置保存失败", "error"); return; }
       if (r && r.cmd_args != null && editingIsActive()) App.refreshCmdPreview(r.cmd_args);
       await loadInstance();
@@ -165,7 +195,7 @@
 
   async function loadTuning() {
     let r = null;
-    try { r = await App.api.launch_tuning(editIid); } catch (e) { r = null; }   // 后端太老没有这个接口：两块都不显示
+    try { r = await tuningGet(editIid); } catch (e) { r = null; }   // 后端太老没有这个接口：两块都不显示
     const ok = r && r.ok !== false;
     extraPresets = ok ? (r.presets || []) : [];
     renderChips();
@@ -178,7 +208,7 @@
     editCfg[key] = val;
     if (editingIsActive()) App.cfg[key] = val;
     try {
-      const r = await App.api.instance_config_update(editIid, { [key]: val });
+      const r = await cfgUpdate(editIid, { [key]: val });
       if (r && r.ok === false) { App.toast(r.error || "配置保存失败", "error"); return; }
       // 选的分支和目录不是一类（ComfyUI 目录选了 Forge，或反过来）：后端已按目录改回
       if (r && r.kind_fixed) {
@@ -437,6 +467,7 @@
 
     async onShow() {
       // 实例可能被增删/改名过，选择器和编辑目标都重新对齐一次
+      if (cloudTarget()) { await loadInstance(); return; }
       syncSelector();
       await loadInstance();
     },
@@ -484,6 +515,7 @@
         <div class="lab-item" data-lab="${App.esc(f.key)}">
           <label class="chk-row"><input type="checkbox" data-lab-toggle${f.on ? " checked" : ""}><i></i>
             <span><b>${App.esc(f.title)}</b>${App.esc(f.summary)}${f.since ? `<em class="lab-since">${App.esc(f.since)} 起</em>` : ""}</span></label>
+          <div class="hint lab-note"${f.note ? "" : " hidden"}>${App.esc(f.note || "")}</div>
           ${(f.details || []).length ? `<ul class="lab-details">${f.details.map((d) => `<li>${App.esc(d)}</li>`).join("")}</ul>` : ""}
           ${(f.actions || []).length ? `<div class="lab-actions"${f.on ? "" : " hidden"}>${f.actions.map((a) =>
             `<button class="btn btn-xs" data-lab-action="${App.esc(a.id)}">${App.esc(a.label)}</button>`).join("")}<span class="hint" data-lab-result></span></div>` : ""}
@@ -500,6 +532,7 @@
             App.toast(cb.checked ? `已打开「${title}」` : `已关闭「${title}」`, "ok");
             const acts = item.querySelector(".lab-actions");
             if (acts) acts.hidden = !cb.checked;
+            if (r.warning) App.toast(r.warning, "error", 12000);
           } catch (e) {
             cb.checked = !cb.checked;
             App.toast("设置失败：" + e.message, "error");
@@ -518,6 +551,18 @@
         }));
       });
     };
+    // 开关切换后的后台进度（比如补装组件）：只改提示文字，不重画，免得正在点的开关被换掉
+    App.on("labs", "update", (e) => {
+      App.pages.cloud?.labState?.(e.features);
+      (e.features || []).forEach((f) => {
+        const item = box.querySelector(`[data-lab="${f.key}"]`);
+        if (!item) return;
+        const note = item.querySelector(".lab-note");
+        note.textContent = f.note || "";
+        note.hidden = !f.note;
+        item.querySelector("[data-lab-toggle]").checked = !!f.on;
+      });
+    });
     try {
       const r = await App.api.labs_list();
       render((r && r.features) || []);

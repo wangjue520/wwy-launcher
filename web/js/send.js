@@ -84,7 +84,7 @@
     if (btn) { btn.disabled = true; btn.textContent = "发送中…"; }
     let r;
     try {
-      r = await App.api.send_to(kind, src, iid || null, "txt2img");
+      r = App.cloud?.enabled() ? await App.cloud.send(kind, src) : await App.api.send_to(kind, src, iid || null, "txt2img");
     } catch (e) {
       r = { ok: false, error: e.message };
     } finally {

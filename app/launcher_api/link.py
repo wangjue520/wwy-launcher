@@ -28,6 +28,7 @@ from launcher_api.common import APP_DIR, _safe_size
 
 # 远程不能让主机做的事：在主机屏幕上弹对话框 / 开窗口、退出或更新主机的启动器、改联动本身
 _LINK_DENY = {
+    "cloud_request",
     "exit_app", "request_exit_confirm", "choose_directory", "choose_files", "choose_images",
     "open_url", "open_tutorial", "reveal_in_explorer", "drop_files", "drop_debug", "handle_dropped_paths",
     "launcher_update", "launcher_restart", "remote_call", "outputs_reveal", "outputs_open",

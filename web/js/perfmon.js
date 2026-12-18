@@ -173,6 +173,7 @@
     started = true;
     Promise.resolve(api.perf_start()).then(function (r) {
       if (r && r.history && r.history.length) {
+        localHistory=r.history.slice(-N);if(source)return;
         METRICS.forEach(function (m) { m.hist = []; });
         r.history.forEach(function (s) { push(s, true); });
         schedule();
@@ -180,7 +181,56 @@
     }).catch(function () { started = false; });
   }
 
-  App.on("perf", "sample", function (e) { push(e.sample); });
+
+  var source = "", timer = 0, generation = 0, localHistory = [];
+  function resetChart(title) {
+    box.querySelector(".pm-t").textContent = title;
+    box.classList.add("stale");
+    lastAt = 0;
+    METRICS.forEach(function(m){
+      m.hist=[]; m.valEl.textContent="--"; m.row.classList.remove("hot");m.row.classList.add("na");
+      m.areaEl.setAttribute("d","");m.lineEl.setAttribute("d","");m.dotEl.style.display="none";
+    });
+    fit();
+  }
+  App.perfTarget = function(iid, state) {
+    var key = iid ? iid+"/"+state : "";
+    if (source === key) return;
+    var previous = source;
+    source = key;
+    clearTimeout(timer);
+    var g = ++generation;
+    var was = previous ? previous.split("/")[0] : "";
+    if(was && was !== "none") App.api.cloud_request("perf_stop",{iid:was}).catch(function(){});
+    if (!source) {
+      resetChart("PERF // 性能监控");
+      localHistory.forEach(function(s){push(s,true);});schedule();
+      return;
+    }
+    resetChart(state==="running"?"性能监控 · 连接中":"性能监控 · "+state);
+    if(state!=="running") return;
+    async function next(){
+      if(g!==generation)return;
+      var sample;
+      try { sample=(await App.api.cloud_request("perf",{iid:iid})); } catch(e) {}
+      if(g!==generation)return;
+      if(sample?.ok && sample.sample){
+        box.querySelector(".pm-t").textContent="性能监控 · "+iid.slice(-5);
+        push(sample.sample);
+      } else if(!sample?.busy){
+        resetChart(sample?.state?"性能监控 · 未运行":"性能监控 · 已断开");
+        if(sample?.state) App.cloud?.hostState(iid,sample.state);
+      }
+      if(g===generation)timer=setTimeout(next,sample?.ok?1600:8500);
+    }
+    next();
+  };
+  App.on("perf", "sample", function(e){
+    localHistory.push(e.sample); if(localHistory.length>N)localHistory.shift();
+    if(!source)push(e.sample);
+  });
+
+
 
   build();
   fit();

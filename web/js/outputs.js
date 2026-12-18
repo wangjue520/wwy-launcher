@@ -33,8 +33,12 @@
   const thumbUrl = (i) => url("t", ids[i]) + (vers[i] ? `&v=${vers[i]}` : "");
 
   /* ---------- 查询 ---------- */
+  let currentScope="",queryVersion=0;
+  const scope=()=>"";   // 本地和仙宫云不再分开：侧边「实例」列表按来源筛
+  let instances=[], syncStates={};
   function currentFilters() {
     const f = Object.assign({}, filters);
+    if(scope())f.iid=scope();
     if (timeDays) {
       const d = new Date();
       if (timeDays === "1") d.setHours(0, 0, 0, 0);
@@ -51,9 +55,10 @@
   }
 
   async function runQuery() {
-    const f = currentFilters();
+    const f = currentFilters(),v=++queryVersion;
     try {
       const [r, fc] = await Promise.all([App.api.outputs_query(f), App.api.outputs_facets(f)]);
+      if(v!==queryVersion)return;
       ids = (r && r.ids) || [];
       kinds = (r && r.kinds) || "";
       missing = new Set((r && r.missing) || []);
@@ -75,7 +80,8 @@
     const box = $("#out-empty");
     if (ids.length) { box.hidden = true; return; }
     box.hidden = false;
-    const anyFilter = Object.keys(currentFilters()).some((k) => k !== "sort");
+    const anyFilter = Object.keys(currentFilters()).some((k) => k !== "sort"&&k!=="iid");
+    if(String(filters.iid).startsWith("xgc:")&&!anyFilter){const s=syncStates[filters.iid.slice(4)];box.innerHTML="<b>暂无已同步输出</b><span>"+App.esc(s?.text||"实例运行时会自动同步新输出到这里")+"</span>";return;}
     box.innerHTML = anyFilter
       ? "<b>没有符合条件的文件</b><span>换个筛选条件试试，或点左下角「清空筛选」</span>"
       : scanning ? "<b>正在建立索引…</b><span>第一次扫描需要读取每张图的生成参数，图多的话要等一会儿</span>"
@@ -126,6 +132,32 @@
   }
 
   /* ---------- 收藏夹 ---------- */
+  /* 侧边「实例」列表：本机实例和每台仙宫云实例各一行，点一下只看它的输出 */
+  function renderInstances() {
+    const box = $("#of-insts"); if (!box) return;
+    $("#of-inst-group").hidden = instances.length < 2;
+    const cur = String(filters.iid || "");
+    const total = instances.reduce((n, i) => n + (Number(i.count) || 0), 0);
+    const row = (i) => {
+      const cloud = i.cloud || String(i.id).startsWith("xgc:"), s = cloud ? syncStates[String(i.id).slice(4)] : null;
+      const tip = [i.name, cloud ? (s?.text || (i.running ? "运行中 · 自动同步" : "未运行 · 显示已同步的输出")) : (i.running ? "运行中" : "")].filter(Boolean).join("\n");
+      return `<button class="col-item of-inst${cur === String(i.id) ? " on" : ""}" data-iid="${App.esc(i.id)}" title="${App.esc(tip)}">
+        <i class="of-dot" data-state="${s?.state === "syncing" ? "sync" : s?.state === "error" ? "bad" : i.running ? "on" : ""}"></i><span>${App.esc(String(i.name).replace(/^仙宫云 · /, ""))}</span><em>${i.count ?? ""}</em></button>`;
+    };
+    const local = instances.filter((i) => !(i.cloud || String(i.id).startsWith("xgc:"))), clouds = instances.filter((i) => i.cloud || String(i.id).startsWith("xgc:"));
+    box.innerHTML = `<button class="col-item${cur ? "" : " on"}" data-iid=""><svg class="btn-icon"><use href="#i-grid"/></svg><span>全部实例</span><em>${total || ""}</em></button>` +
+      (local.length ? `<div class="of-inst-head">本机</div>` + local.map(row).join("") : "") +
+      (clouds.length ? `<div class="of-inst-head">仙宫云</div>` + clouds.map(row).join("") : "");
+    const syncing = Object.values(syncStates).filter((s) => s.state === "syncing").length;
+    $("#of-sync-note").textContent = syncing ? "同步中 " + syncing + " 台" : "";
+    box.querySelectorAll("[data-iid]").forEach((el) => el.addEventListener("click", () => {
+      filters.iid = el.dataset.iid; renderInstances(); scheduleQuery(0);
+    }));
+  }
+  async function reloadInstances() {
+    try { const r = await App.api.outputs_info(); if (r?.ok) { instances = r.instances || []; renderInstances(); } } catch (e) {}
+  }
+
   function renderCollections() {
     const box = $("#of-cols");
     const cur = String(filters.collection || "");
@@ -708,7 +740,7 @@
     $("#od-body").innerHTML =
       `<div class="kv-table">` +
       kv("时间", d.time_text) + kv("尺寸", d.width && d.height ? `${d.width} × ${d.height}` : "") +
-      kv("大小", d.size_text) + (App.instances && App.instances.multi ? kv("来源实例", d.instance_name) : "") +
+      kv("大小", d.size_text) + (App.instances?.multi || d.iid?.startsWith?.("xgc:") ? kv("来源实例", d.instance_name) : "") +
       kv("模型", d.model) + kv("种子", d.seed) + kv("采样器", d.sampler) + kv("来源", d.source) +
       `</div>` +
       (d.chars.length ? `<div class="od-sect">角色</div><div class="chips">${chips(d.chars, "data-fchar")}</div>` : "") +
@@ -1111,7 +1143,7 @@
 
   async function deleteIds(list) {
     if (!list.length) return;
-    const yes = await App.confirm("删除文件", `把 ${list.length} 个文件放进回收站？\n（可以在系统回收站里还原）`, "删除", true);
+    const yes = await App.confirm(String(filters.iid).startsWith("xgc:")?"删除本地副本，保留云端原件":"删除文件", `把 ${list.length} 个文件放进回收站？\n（可以在系统回收站里还原）`, "删除", true);
     if (!yes) return;
     try {
       const r = await App.api.outputs_delete(list);
@@ -1150,10 +1182,8 @@
       if (!r || r.ok === false) { App.toast((r && r.error) || "输出管理初始化失败", "error"); return false; }
       base = r.base; token = r.token;
       collections = r.collections || [];
-      const sel = $("#of-inst");
-      sel.innerHTML = '<option value="">全部实例</option>' +
-        (r.instances || []).map((i) => `<option value="${App.esc(i.id)}">${App.esc(i.name)}</option>`).join("");
-      $("#of-inst-group").hidden = !r.multi;
+      instances = r.instances || [];
+      renderInstances();
       if (!r.dirs || !r.dirs.length) $("#out-scan-hint").textContent = "还没有设置任何实例的根目录";
       inited = true;
       renderCollections();
@@ -1179,7 +1209,6 @@
         $$("#of-kind .chip").forEach((x) => x.classList.toggle("on", x === b));
         filters.kind = b.dataset.kind; scheduleQuery(0);
       }));
-      $("#of-inst").addEventListener("change", () => { filters.iid = $("#of-inst").value; scheduleQuery(0); });
       $("#of-lora").addEventListener("change", () => { filters.lora = $("#of-lora").value; scheduleQuery(0); });
       $("#of-model").addEventListener("change", () => { filters.model = $("#of-model").value; scheduleQuery(0); });
       $("#of-char-q").addEventListener("input", renderChars);
@@ -1199,13 +1228,13 @@
       $("#of-reset").addEventListener("click", () => {
         filters = { q: "", kind: "", iid: "", collection: "", chars: [], tags: [], lora: "", model: "", sort: filters.sort };
         timeDays = "";
-        $("#of-q").value = ""; $("#of-time").value = ""; $("#of-inst").value = ""; $("#of-char-q").value = "";
+        $("#of-q").value = ""; $("#of-time").value = ""; $("#of-char-q").value = "";
         $$("#of-kind .chip").forEach((x) => x.classList.toggle("on", !x.dataset.kind));
-        renderTagChips(); renderCollections(); scheduleQuery(0);
+        renderTagChips(); renderCollections(); renderInstances(); scheduleQuery(0);
       });
       $("#of-col-new").addEventListener("click", () => collectionOp("new"));
       $("#out-sort").addEventListener("change", () => { filters.sort = $("#out-sort").value; scheduleQuery(0); });
-      $("#out-rescan").addEventListener("click", scan);
+      $("#out-rescan").addEventListener("click", ()=>{App.cloud?.resync?.();scan();});
       $("#out-select-mode").addEventListener("click", () => setSelectMode(!selectMode));
       $("#out-sel-clear").addEventListener("click", () => setSelectMode(false));
       $("#out-sel-del").addEventListener("click", () => deleteIds(Array.from(selected)));
@@ -1239,6 +1268,10 @@
       $("#od-close").addEventListener("click", closeDetail);
       $("#od-prev").addEventListener("click", () => { if (detailIdx > 0) openDetail(detailIdx - 1); });
       $("#od-next").addEventListener("click", () => { if (detailIdx < ids.length - 1) openDetail(detailIdx + 1); });
+      const caption=document.createElement("button");
+      caption.className="btn btn-xs";caption.textContent="发送到反推";caption.dataset.localOnly="";
+      $("#od-meta").after(caption);
+      caption.onclick=()=>{if(!detail?.path)return;const path=detail.path;App.showPage("wd14");App.pages.wd14.onDropped([path]);};
       $("#od-open").addEventListener("click", () => detail && App.api.outputs_open(detail.id));
       $("#od-reveal").addEventListener("click", () => detail && App.api.outputs_reveal(detail.id));
       // 联动：控制远程主机时把主机的出图下载到这台电脑
@@ -1294,7 +1327,14 @@
         if (e.missing) bits.push(`${e.missing} 个收藏已失效`);
         $("#out-scan-hint").textContent = bits.length ? "索引已更新：" + bits.join("，") : "";
         if (e.removed) bits.push(`移除已删除的 ${e.removed}`);
-        if (e.added || e.updated || e.missing || e.relinked || e.removed || !ids.length) { reloadCollections(); scheduleQuery(0); }
+        if (e.added || e.updated || e.missing || e.relinked || e.removed || !ids.length) { reloadCollections(); reloadInstances(); scheduleQuery(0); }
+      });
+      // 仙宫云实例的输出由后端实时同步（不管现在是本地还是云端模式）；这里只更新侧边的同步状态
+      App.on("cloud_sync", "update", (e) => {
+        if (!e || !e.iid) return;
+        syncStates[e.iid] = { state: e.state, text: e.text || "" };
+        App.cloud?.syncEvent?.(e);
+        if (!instances.some((i) => i.id === "xgc:" + e.iid) && e.copied) reloadInstances(); else renderInstances();
       });
       App.on("outputs", "export_done", (e) =>
         App.toast(e.error ? `复制失败：${e.error}` : `复制完成：${e.copied} 个文件到 ${e.dest}` +
@@ -1302,8 +1342,11 @@
         e.failed || e.error ? "error" : "ok", 6000));
     },
 
+    cloudChanged(){inited=false;if(visible)scheduleQuery(0);},
+    syncState(states){syncStates=Object.assign({},states||{});renderInstances();},
     async onShow() {
       visible = true;
+      App.api.cloud_request?.("sync_state",{}).then((r)=>{if(r?.ok){syncStates=r.instances||{};renderInstances();}}).catch(()=>{});
       if (!(await ensureInit())) return;
       layout(false);
       scheduleQuery(0);

@@ -428,6 +428,8 @@
 
       $("#cv-download-all").addEventListener("click", async () => {
         const files = (currentInfo && currentInfo.files) || [];
+        if (App.cloud?.enabled()) return App.cloud.transfer("website", {
+          source:currentInfo.source,items:files.map((f,i)=>[i,f.name])});
         const ok = await App.confirm("全部下载",
           `将依次下载这个版本的 ${files.length} 个文件，每个文件放进它自己类型对应的文件夹：\n\n` +
           files.map((f) => `· ${f.name}\n   → ${f.dest || "（无法自动确定，跳过）"}`).join("\n") +
@@ -451,7 +453,11 @@
           const e = await fetchInfo(text);
           if (!e) { setDownloading(false); App.toast("获取模型信息失败，无法下载", "error", 5000); return; }
           // info 事件已渲染并填充了默认保存位置
-          if (!$("#cv-dest").value.trim()) { setDownloading(false); App.toast("请先选择保存位置", "error"); return; }
+          if (!App.cloud?.enabled() && !$("#cv-dest").value.trim()) { setDownloading(false); App.toast("请先选择保存位置", "error"); return; }
+        }
+        if (App.cloud?.enabled()) {
+          setDownloading(false);
+          return App.cloud.transfer("website", {source:currentInfo.source, items:[[Number(selectedFile),currentInfo.files[selectedFile].name]]});
         }
         if (!dest && !$("#cv-dest").value.trim()) { App.toast("请先选择保存位置", "error"); return; }
         setDownloading(true);

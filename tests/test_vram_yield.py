@@ -506,6 +506,7 @@ class LabsTest(unittest.TestCase):
             _runners = {}
             _caption = None
             _vram_co = None
+            _emit = mock.Mock()
 
         api = Api()
         with mock.patch.object(cm, "save_config") as save, \

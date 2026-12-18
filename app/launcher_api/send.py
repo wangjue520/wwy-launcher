@@ -103,9 +103,13 @@ def _api_send_to(self, kind, src=None, iid=None, tab="txt2img"):
     kind: "webui" / "comfy"；src: {"from": "meta"} / {"from": "output", "id": 记录号} / {"path": 文件}
     iid 不给：只有一个在运行就发给它，好几个在运行就返回 choose 让用户挑。
     """
+    return _send_impl(self, kind, src, iid, tab)
+
+
+def _send_impl(self, kind, src, iid, tab, cloud_target=None):
     kind = "comfy" if kind == "comfy" else "webui"
     label = "ComfyUI" if kind == "comfy" else "WebUI"
-    targets = _send_targets(self, kind)
+    targets = [cloud_target] if cloud_target else _send_targets(self, kind)
     if not targets:
         return {"ok": False, "error": f"还没有 {label} 实例：先在「环境部署」部署一个，或在实例管理里添加已有的"}
     if iid:
@@ -134,7 +138,7 @@ def _api_send_to(self, kind, src=None, iid=None, tab="txt2img"):
         return {"ok": False, "error": f"读取图片参数失败：{type(e).__name__}: {e}"}
     title = os.path.basename(getattr(m, "file_path", "") or (src or {}).get("name") or "")
     sess = sb._session()
-    bases = _send_bases(self, t["id"], 8188 if kind == "comfy" else 7860)
+    bases = [cloud_target["url"]] if cloud_target else _send_bases(self, t["id"], 8188 if kind == "comfy" else 7860)
 
     if kind == "webui":
         try:
@@ -143,6 +147,8 @@ def _api_send_to(self, kind, src=None, iid=None, tab="txt2img"):
             return {"ok": False, "error": f"转换参数失败：{type(e).__name__}: {e}"}
         if not conv["text"].strip():
             return {"ok": False, "error": "这张图里没有生成参数"}
+        if cloud_target:
+            conv["text"] = sb.remap_modules(conv["text"], sb.webui_modules(bases[0], sess))
         item = {"id": sb.new_id(), "infotext": conv["text"], "tab": "img2img" if tab == "img2img" else "txt2img",
                 "title": title}
         post, wait_text = sb.post_webui, "WebUI"
@@ -150,7 +156,7 @@ def _api_send_to(self, kind, src=None, iid=None, tab="txt2img"):
         lists = None
         try:
             if sb.needs_lists(m):
-                lists = sb.comfy_lists(bases[0], sess) if bases else None
+                lists = sb.comfy_lists(bases[0], timeout=20 if cloud_target else 8) if bases else None
             conv = sb.comfy_payload(m, lists, mc.load())
         except ValueError as e:
             return {"ok": False, "error": str(e)}
@@ -164,7 +170,8 @@ def _api_send_to(self, kind, src=None, iid=None, tab="txt2img"):
     last = f"连不上「{t['name']}」：确认它在运行、网页能打开"
     for base in bases:
         try:
-            reply = post(base, item, sess)
+            # 云端：直接递给本机网页，不绕远路
+            reply = cloud_target["post"](item) if cloud_target else post(base, item, sess)
         except sb.BridgeError as e:
             if e.code == "old_plugin":
                 last = (f"「{t['name']}」里还没有启动器桥接{'插件' if kind == 'comfy' else '扩展'}"
@@ -182,17 +189,22 @@ def _api_send_to(self, kind, src=None, iid=None, tab="txt2img"):
         base_note = {"notes": conv.get("notes") or [], "missing": conv.get("missing") or [],
                      "mode": conv.get("mode"), "instance": t["name"], "iid": t["id"]}
         if reply.get("queued") or not reply.get("clients"):
-            self.open_url(base)
+            if reply.get("loading"):
+                _send_log(self, f"→ {t['name']}：网页正在加载，加载完自动载入（{title}）")
+                return {"ok": True, "queued": True, **base_note,
+                        "text": f"{label} 的网页正在加载，加载完会自动{'载入工作流' if kind == 'comfy' else '套用参数'}"}
+            self.open_url((cloud_target or {}).get("page") or base)
             _send_log(self, f"→ {t['name']}：网页没开，已打开浏览器，网页加载完自动载入（{title}）")
             return {"ok": True, "queued": True, **base_note,
                     "text": f"{label} 的网页没打开，已经帮你打开：加载完会自动{'载入工作流' if kind == 'comfy' else '套用参数'}"}
-        ack = sb.wait_ack(base, item["id"], 8.0 if kind == "webui" else 10.0, sess)
+        wait = 8.0 if kind == "webui" else 10.0
+        ack = cloud_target["wait"](item["id"], wait) if cloud_target else sb.wait_ack(base, item["id"], wait, sess)
         if ack and not ack.get("ok"):
             _send_log(self, f"→ {t['name']} 失败：{ack.get('text')}", failed=True)
             return {"ok": False, "error": f"{wait_text} 网页里没套上：{ack.get('text') or '未知原因'}", **base_note}
         text = (ack or {}).get("text") or f"已发送到 {label}，切到浏览器查看（网页没反应的话刷新一下网页再发）"
         _send_log(self, f"→ {t['name']}：{text}（{title}）")
-        if kind == "comfy" and ack:
+        if kind == "comfy" and ack and not cloud_target:
             base_note.update(_send_missing_nodes(self, t["id"], ack))
         return {"ok": True, "text": text, **base_note}
     _send_log(self, f"→ {t['name']} 失败：{last}", failed=True)
