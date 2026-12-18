@@ -70,6 +70,13 @@
   -webkit-mask-composite: xor; mask-composite: exclude;
 }
 [data-ui-tone="figure"][data-ui-theme="liquid-dark"] .lg-hot::after { opacity: 1; }
+/* 不用实时模糊：壁纸本来就是虚的，隔着半透明的底看跟模糊过差不多，但实时模糊每帧都要重算，
+   出图占满显卡时会把整个界面拖慢。只有滚动时的标题胶囊、提示条、弹窗后面会压着字，留着普通模糊 */
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] :is(#sidebar, #lg-topglass, .card, .card-flat, .inst-card, .out-filters, .drop-banner, .ext-item, .console-wrap, .out-detail) {
+  -webkit-backdrop-filter: none; backdrop-filter: none;
+  isolation: isolate;                           /* 去掉模糊后仍要自成一层，否则里面压暗的 ::before 会跑到底色后面 */
+}
+[data-ui-tone="figure"][data-ui-theme="liquid-dark"] #main.lg-condensed #lg-topglass { -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); }
 /* 折射卡片：外缘透亮能看见弯折，往里渐变成压暗的底，字才清楚 */
 [data-ui-tone="figure"][data-ui-theme="liquid-dark"] :is(.card, .inst-card).lg-refract { background-color: rgba(6, 10, 27, .24); }
 [data-ui-tone="figure"][data-ui-theme="liquid-dark"] :is(.card, .inst-card).lg-refract::before {
