@@ -241,6 +241,48 @@ def _quiet_windows_error_dialogs():
         pass
 
 
+def window_size(work_w, work_h):
+    """按屏幕可用区域（逻辑像素，已扣掉任务栏）算默认窗口大小：
+    大屏给 1280×860，小屏（1366×768、150% 缩放的笔记本等）按可用区域缩小，留出边距。"""
+    width = int(min(1280, work_w * 0.92))
+    height = int(min(860, work_h * 0.94))
+    min_w = min(900, width)
+    min_h = min(600, height)
+    return max(width, min_w), max(height, min_h), (min_w, min_h)
+
+
+def _initial_geometry():
+    """默认窗口：大小随屏幕，居中放在主屏可用区域里（不压任务栏）。取不到屏幕信息就用老尺寸。"""
+    fallback = dict(width=1180, height=820, min_size=(960, 640))
+    if os.name != "nt":
+        return fallback
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        try:   # 和 pywebview 一样声明 DPI 感知，下面拿到的就是物理像素
+            user32.SetProcessDPIAware()
+        except Exception:
+            pass
+        rect = wintypes.RECT()
+        if not user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0):   # SPI_GETWORKAREA
+            return fallback
+        try:
+            scale = user32.GetDpiForSystem() / 96
+        except Exception:
+            scale = 1.0
+        scale = scale if scale > 0 else 1.0
+        left, top = rect.left / scale, rect.top / scale
+        work_w, work_h = (rect.right - rect.left) / scale, (rect.bottom - rect.top) / scale
+        if work_w < 400 or work_h < 300:
+            return fallback
+        width, height, min_size = window_size(work_w, work_h)
+        return dict(width=width, height=height, min_size=min_size,
+                    x=int(left + (work_w - width) / 2), y=int(top + (work_h - height) / 2))
+    except Exception:
+        return fallback
+
+
 def main():
     _quiet_windows_error_dialogs()
     _no_console_for_children()
@@ -259,14 +301,13 @@ def main():
         usage_ping.start_background(api.cfg)
     except Exception:
         pass
+    geo = _initial_geometry()
     window = webview.create_window(
         "WWY 启动器",
         os.path.join(APP_DIR, "web", "index.html"),
         js_api=api,
-        width=1180,
-        height=820,
-        min_size=(960, 640),
         background_color="#16171c",
+        **geo,
     )
     api._set_window(window)
     try:   # 上次重启启动器时留着跑的实例：接回来（见 instance_detach）

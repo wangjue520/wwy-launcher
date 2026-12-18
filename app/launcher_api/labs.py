@@ -1,12 +1,16 @@
 # -*- coding: utf-8 -*-
 """
 实验室（启动器设置 → 实验室）：实验功能的开关，功能清单在 lab_features.py。
-目前有：显存自动让路（vram_yield.py）。
+目前有：显存自动让路（vram_yield.py）、仙宫云（launcher_api/cloud.py + cloud_*.py）。
 """
+import os
+
+import cloud_deps
 import config_manager as cm
 import lab_features as lf
 import vram_yield as vy
 
+from launcher_api import cloud as api_cloud
 from launcher_api import send as api_send
 
 
@@ -68,15 +72,80 @@ def _vram_free_all(self):
     return {"ok": True, "lines": _vram(self).free_all()}
 
 
-# 开关切换后马上要做的事 {功能名: fn(self, on)}；附带按钮 {功能名: {按钮 id: fn(self)}}
-ON_CHANGE = {"vram_yield": _vram_changed}
+# ---------------- 仙宫云 ----------------
+
+def _cloud_install(self):
+    """组件不全就在后台装；装完 / 失败都推 labs.update，界面自己刷新"""
+    with self._cfg_lock:
+        if getattr(self, "_xgc_installing", False):
+            return
+        if not cloud_deps.missing():
+            self._xgc_note = ""
+            return
+        self._xgc_installing = True
+        self._xgc_note = "正在安装需要的组件…"
+
+    def log(text):
+        self._xgc_note = text
+        self._emit("labs", "update", features=_features(self))
+
+    def work():
+        error = ""
+        try:
+            error = cloud_deps.install(self.cfg, log)
+            if not error and cloud_deps.missing():
+                error = "组件已经装好，重启启动器后生效"
+        except Exception as e:
+            error = f"组件没装上：{type(e).__name__}: {e}"
+        finally:
+            self._xgc_installing = False
+            self._xgc_note = error
+            self._emit("labs", "update", features=_features(self))
+
+    self._spawn(work, name="cloud-deps")
+
+
+def _cloud_autostart(self):
+    # 这个开关出现之前就登录过仙宫云的：保持能用，不让入口突然消失
+    if "xgc_cloud" not in (self.cfg.get("labs") or {}) and os.path.isfile(api_cloud.session_file()):
+        with self._cfg_lock:
+            lf.set_on(self.cfg, "xgc_cloud", True)
+            cm.save_config(self.cfg)
+    if lf.is_on(self.cfg, "xgc_cloud"):
+        _cloud_install(self)
+
+
+def _cloud_changed(self, on):
+    if on:
+        _cloud_install(self)
+        return None
+    session = getattr(self, "_xgc", None)
+    running = session.suspend() if session else []
+    if running:
+        return {"warning": f"还有 {len(running)} 台云端实例在运行，仍在按时间收费。不用的话请到仙宫云控制台关机"}
+    return None
+
+
+# 开关切换后马上要做的事 {功能名: fn(self, on)}，返回的 dict 并进接口结果；附带按钮 {功能名: {按钮 id: fn(self)}}
+ON_CHANGE = {"vram_yield": _vram_changed, "xgc_cloud": _cloud_changed}
 ACTIONS = {"vram_yield": {"free_all": _vram_free_all}}
+
+
+def _features(self):
+    """清单 + 每项现在能不能用（ready）、要告诉用户的话（note）"""
+    rows = lf.listing(self.cfg)
+    for row in rows:
+        row["ready"], row["note"] = row["on"], ""
+        if row["key"] == "xgc_cloud" and row["on"]:
+            row["note"] = getattr(self, "_xgc_note", "") or ""
+            row["ready"] = not getattr(self, "_xgc_installing", False) and not cloud_deps.missing()
+    return rows
 
 
 # ---------------- 接口 ----------------
 
 def _api_labs_list(self):
-    return {"ok": True, "features": lf.listing(self.cfg)}
+    return {"ok": True, "features": _features(self)}
 
 
 def _api_labs_set(self, key, on):
@@ -88,13 +157,16 @@ def _api_labs_set(self, key, on):
         self._activity.add("实验室", f"{'打开' if on else '关闭'}「{key}」")
     except Exception:
         pass
+    extra = None
     fn = ON_CHANGE.get(key)
     if fn:
         try:
-            fn(self, bool(on))
+            extra = fn(self, bool(on))
         except Exception as e:
-            return {"ok": False, "error": f"{type(e).__name__}: {e}", "features": lf.listing(self.cfg)}
-    return {"ok": True, "features": lf.listing(self.cfg)}
+            return {"ok": False, "error": f"{type(e).__name__}: {e}", "features": _features(self)}
+    features = _features(self)
+    self._emit("labs", "update", features=features)
+    return {"ok": True, "features": features, **(extra or {})}
 
 
 def _api_labs_action(self, key, action):

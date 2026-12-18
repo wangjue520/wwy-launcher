@@ -19,6 +19,8 @@
 
   function isLiquid() { return /^liquid/.test(root.dataset.uiTheme || ""); }
   function isDark() { return root.dataset.uiTheme === "liquid-dark"; }
+  // 「剪影」款：深色的一套样式，壁纸换成 js/liquid-figure.js
+  function isFigure() { return root.dataset.uiTone === "figure" && !!window.LiquidFigure; }
 
   /* ================= 1. 流动壁纸 ================= */
   // 浅色：高亮度的粉彩（深色字放在上面也清楚）；深色：低亮度的深色绸带
@@ -50,7 +52,9 @@
   }
   function sizeCanvas() {
     if (!canvas) return;
-    var w = Math.max(320, Math.round(innerWidth * SCALE)), h = Math.max(200, Math.round(innerHeight * SCALE));
+    // 绸带是大色块，半分辨率够了；剪影上有小字，要按原尺寸画才清楚
+    var k = isFigure() ? Math.min(1, 1600 / innerWidth) : SCALE;
+    var w = Math.max(320, Math.round(innerWidth * k)), h = Math.max(200, Math.round(innerHeight * k));
     if (w !== CW || h !== CH) { CW = canvas.width = w; CH = canvas.height = h; }
   }
   function curveY(b, x, W, H) {
@@ -59,6 +63,7 @@
   }
   function render(dt) {
     t += dt;
+    if (isFigure()) { window.LiquidFigure.render(ctx, CW, CH, t, .62); return; }
     var pal = isDark() ? PAL.dark : PAL.light, W = CW, H = CH;
     var g = ctx.createLinearGradient(0, 0, W, H);
     g.addColorStop(0, pal.bg[0]); g.addColorStop(1, pal.bg[1]);
@@ -89,7 +94,9 @@
   function loop(now) {
     raf = 0;
     if (!on) return;
-    if (!document.hidden && now - lastT > 40) {          // 约 25fps，壁纸动得很慢，够了
+    // 约 25fps，壁纸动得很慢，够了；剪影更慢，11fps，窗口不在前台时停住，不和出图抢显卡
+    var figure = isFigure();
+    if (!document.hidden && !(figure && !document.hasFocus()) && now - lastT > (figure ? 90 : 40)) {
       render(Math.min(.1, (now - lastT) / 1000));
       lastT = now;
     }
@@ -150,11 +157,21 @@
   //   · v=1 处斜率回到 1 → 和中间不变形的部分平滑衔接
   // 返回 { url, max }：max 是最大位移像素，feDisplacementMap 的 scale = 2·max
   var C_EDGE = .32;
-  function makeMap(w, h, r, bezel) {
+  var mapCache = {}, mapKeys = [];       // 实例卡片每次刷新都会重建，尺寸不变就不重算
+  function makeMap(w, h, r, bezel, edge) {
+    var key = [w, h, r, bezel, edge].join();
+    if (!mapCache[key]) {
+      mapCache[key] = drawMap(w, h, r, bezel, edge);
+      mapKeys.push(key);
+      if (mapKeys.length > 24) delete mapCache[mapKeys.shift()];
+    }
+    return mapCache[key];
+  }
+  function drawMap(w, h, r, bezel, edge) {
     var c = document.createElement("canvas");
     c.width = w; c.height = h;
     var g = c.getContext("2d"), im = g.createImageData(w, h), d = im.data;
-    var hx = w / 2, hy = h / 2, rr = Math.min(r, hx, hy), b = Math.min(bezel, rr), max = b * C_EDGE;
+    var hx = w / 2, hy = h / 2, rr = Math.min(r, hx, hy), b = Math.min(bezel, rr), max = b * edge;
     for (var y = 0; y < h; y++) {
       var py = y + .5 - hy, ay = Math.abs(py), qy = ay - (hy - rr);
       for (var x = 0; x < w; x++) {
@@ -179,7 +196,7 @@
   }
 
   function buildFilter(gl, w, h) {
-    var o = gl.opt, mp = makeMap(w, h, o.radius, o.bezel), url = mp.url, s = 2 * mp.max;
+    var o = gl.opt, mp = makeMap(w, h, o.radius, o.bezel, o.edge || C_EDGE), disp = o.disp || .1, url = mp.url, s = 2 * mp.max;
     var f = gl.filter;
     if (!f) {
       f = gl.filter = document.createElementNS(NS, "filter");
@@ -196,9 +213,9 @@
       '<feImage href="' + url + '" x="0" y="0" width="' + w + '" height="' + h + '" preserveAspectRatio="none" result="m"/>' +
       '<feDisplacementMap in="s" in2="m" scale="' + s + '" xChannelSelector="R" yChannelSelector="G" result="d1"/>' +
       '<feColorMatrix in="d1" type="matrix" values="1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0" result="r"/>' +
-      '<feDisplacementMap in="s" in2="m" scale="' + (s * .9).toFixed(1) + '" xChannelSelector="R" yChannelSelector="G" result="d2"/>' +
+      '<feDisplacementMap in="s" in2="m" scale="' + (s * (1 - disp)).toFixed(1) + '" xChannelSelector="R" yChannelSelector="G" result="d2"/>' +
       '<feColorMatrix in="d2" type="matrix" values="0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 1 0" result="g"/>' +
-      '<feDisplacementMap in="s" in2="m" scale="' + (s * .8).toFixed(1) + '" xChannelSelector="R" yChannelSelector="G" result="d3"/>' +
+      '<feDisplacementMap in="s" in2="m" scale="' + (s * (1 - disp * 2)).toFixed(1) + '" xChannelSelector="R" yChannelSelector="G" result="d3"/>' +
       '<feColorMatrix in="d3" type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 1 0" result="b"/>' +
       '<feBlend in="r" in2="g" mode="screen" result="rg"/>' +
       '<feBlend in="rg" in2="b" mode="screen"/>';
@@ -222,6 +239,11 @@
       if (!gl.el.isConnected || !on) continue;
       var w = Math.round(gl.el.offsetWidth), h = Math.round(gl.el.offsetHeight);
       if (w < 8 || h < 8 || (w === gl.w && h === gl.h)) continue;
+      if (gl.opt === THICK.card && w * h > MAX_CARD) {
+        gl.el.style.removeProperty("backdrop-filter"); gl.el.style.removeProperty("-webkit-backdrop-filter");
+        gl.w = gl.h = 0;
+        continue;
+      }
       buildFilter(gl, w, h);
     }
   }
@@ -246,14 +268,42 @@
 
   // 每块玻璃的参数：radius 与 CSS 的圆角一致；bezel（弯折带宽度）越宽，边缘弯得越明显（不超过圆角）
   var OPT = {
-    sidebar: { radius: 34, bezel: 34, blur: .6, post: "saturate(1.7) brightness(1.03)" },
-    bar: { radius: 26, bezel: 26, blur: 1.6, post: "saturate(1.8) brightness(1.04)" },
+    sidebar: { radius: 34, bezel: 34, blur: .6, post: "saturate(var(--lg-sat, 1.7)) brightness(1.03)" },
+    bar: { radius: 26, bezel: 26, blur: 1.6, post: "saturate(var(--lg-sat, 1.8)) brightness(1.04)" },
     toast: { radius: 22, bezel: 20, blur: .5, post: "saturate(1.6)" },
   };
+  // 「剪影」款的玻璃更厚：边缘弯得更多（edge 不能到 .5，否则画面会对折），红绿蓝错开得更开（disp）
+  function thick(o) { return Object.assign({}, o, { edge: .42, disp: .17 }); }
+  var THICK = { card: thick({ radius: 22, bezel: 22, blur: 2.2, post: "saturate(1.35) brightness(1.12)" }) };
+  ["sidebar", "bar", "toast"].forEach(function (k) { THICK[k] = thick(OPT[k]); });
+  var MAX_CARD = 620000;     // 太大的卡片（像素面积）不做折射，只有边缘的彩色高光
   function glassAll() {
-    glassify(document.getElementById("sidebar"), OPT.sidebar);
-    glassify(ensureTopGlass(), OPT.bar);
-    document.querySelectorAll("#toasts .toast").forEach(function (t) { glassify(t, OPT.toast); });
+    var o = isFigure() ? THICK : OPT;
+    glassify(document.getElementById("sidebar"), o.sidebar);
+    glassify(ensureTopGlass(), o.bar);
+    document.querySelectorAll("#toasts .toast").forEach(function (t) { glassify(t, o.toast); });
+    if (isFigure()) glassCards();
+  }
+  // 启动页和实例页的卡片也是折射玻璃（只有剪影款；其他页字多、压得暗，折射看不出来，不浪费显卡）
+  var CARDS = "#page-launch .inst-card, #page-launch .card, #page-instances .inst-row";
+  function glassCards() {
+    for (var i = glassList.length - 1; i >= 0; i--) if (!glassList[i].el.isConnected) unglassify(glassList[i]);
+    document.querySelectorAll(CARDS).forEach(function (c) { glassify(c, THICK.card); });
+  }
+  var cardObs = null;
+  function watchCards() {
+    if (cardObs) return;
+    cardObs = new MutationObserver(function (recs) {
+      if (!on || !isFigure()) return;
+      var hit = recs.some(function (r) {
+        return [].some.call(r.addedNodes, function (n) { return n.nodeType === 1 && (n.matches(CARDS) || n.querySelector(CARDS)); });
+      });
+      if (hit) glassCards();
+    });
+    ["page-launch", "page-instances"].forEach(function (id) {
+      var p = document.getElementById(id);
+      if (p) cardObs.observe(p, { childList: true, subtree: true });
+    });
   }
 
   // 提示条是动态加的，加进来就给它玻璃，移走就回收滤镜
@@ -263,7 +313,7 @@
     if (!box || toastObs) return;
     toastObs = new MutationObserver(function () {
       if (!on) return;
-      box.querySelectorAll(".toast").forEach(function (t) { glassify(t, OPT.toast); });
+      box.querySelectorAll(".toast").forEach(function (t) { glassify(t, (isFigure() ? THICK : OPT).toast); });
       for (var i = glassList.length - 1; i >= 0; i--) if (!glassList[i].el.isConnected) unglassify(glassList[i]);
     });
     toastObs.observe(box, { childList: true });
@@ -285,7 +335,7 @@
   }
   function measure() {
     var a = nav && nav.querySelector(".nav-item.active");
-    if (!a || a.hidden || a.offsetParent === null) { if (lens.classList.contains("on")) lens.classList.remove("on"); return false; }
+    if (!a || a.offsetParent === null) { if (lens.classList.contains("on")) lens.classList.remove("on"); return false; }
     S.ty = a.offsetTop; S.th = a.offsetHeight;
     if (!lens.classList.contains("on")) lens.classList.add("on");
     if (!S.inited) { S.y = S.ty; S.h = S.th; S.inited = true; drawLens(0); }
@@ -356,6 +406,7 @@
 
   /* ================= 5. 指针高光（只亮玻璃边缘那一圈） ================= */
   var GLASS = "#sidebar, #topbar, .toast";
+  var GLASS_FIGURE = GLASS + ", .card, .inst-card, .ext-item, .drop-banner";
   var hot = null, pend = null, pRaf = 0;
   function onMove(e) {
     if (!on) return;
@@ -365,7 +416,7 @@
   function applyMove() {
     pRaf = 0;
     var e = pend; if (!e) return;
-    var el = e.target && e.target.closest ? e.target.closest(GLASS) : null;
+    var el = e.target && e.target.closest ? e.target.closest(isFigure() ? GLASS_FIGURE : GLASS) : null;
     if (el && el.id === "topbar") el = topGlass;
     if (hot && hot !== el) hot.classList.remove("lg-hot");
     hot = el;
@@ -377,15 +428,20 @@
   }
 
   /* ================= 开关 ================= */
+  var wasFigure = false;
   function sync() {
-    var want = isLiquid();
-    if (want === on) { if (on) { moveLens(); render(0); } return; }
+    var want = isLiquid(), figure = want && isFigure();
+    // 深色 ↔ 剪影：玻璃厚度不同，拆掉重做
+    if (on && want && figure !== wasFigure) { unglassAll(); glassAll(); }
+    wasFigure = figure;
+    if (want === on) { if (on) { moveLens(); sizeCanvas(); render(0); } return; }
     on = want;
     if (on) {
       startBg();
       watchNav();
       watchScroll();
       watchToasts();
+      watchCards();
       glassAll();
       if (lens) lens.hidden = false;
       if (topGlass) topGlass.hidden = false;

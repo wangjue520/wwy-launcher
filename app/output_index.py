@@ -274,9 +274,10 @@ class OutputIndex:
         self.db.executescript(_SCHEMA)
 
     # ---------------------------------------------------------- 扫描 ----
-    def scan(self, sources, progress=None, cancelled=lambda: False):
+    def scan(self, sources, progress=None, cancelled=lambda: False, owned=None):
         """
         sources: [(iid, [dir, ...])]
+        owned: {文件路径: iid}，单独登记归属的文件（云端同步到本地实例目录里的图），优先于 sources
         返回 {added, updated, missing, relinked}
         """
         with self.lock:
@@ -284,11 +285,11 @@ class OutputIndex:
                 return {"busy": True}
             self.scanning = True
         try:
-            return self._scan(sources, progress, cancelled)
+            return self._scan(sources, progress, cancelled, owned)
         finally:
             self.scanning = False
 
-    def _scan(self, sources, progress, cancelled):
+    def _scan(self, sources, progress, cancelled, owned=None):
         found = {}          # path -> (iid, size, mtime)
         for iid, dirs in sources:
             for d in dirs:
@@ -306,8 +307,21 @@ class OutputIndex:
                         except OSError:
                             continue
                         found.setdefault(p, (iid, st.st_size, st.st_mtime))
+        mine = set()
+        if owned:
+            same = {os.path.normcase(p): p for p in found}
+            for p, iid in owned.items():
+                p = same.get(os.path.normcase(p), p)
+                if not kind_of(p) or _is_grid_path(p):
+                    continue
+                try:
+                    st = os.stat(p)
+                except OSError:
+                    continue
+                found[p] = (iid, st.st_size, st.st_mtime)
+                mine.add(p)
         with self.lock:
-            rows = self.db.execute("SELECT id, path, size, mtime, missing FROM outputs").fetchall()
+            rows = self.db.execute("SELECT id, path, size, mtime, missing, iid FROM outputs").fetchall()
             # 阵列图不收录：已索引的 grids 记录直接清掉（即使在收藏夹里也不留），
             # 不参与后面的「文件消失」处理——文件还在盘上，只是我们不看了
             grid_ids = [r[0] for r in rows if _is_grid_path(r[1])]
@@ -322,6 +336,11 @@ class OutputIndex:
         changed = [p for p in found if p in known and
                    (known[p][2] != found[p][1] or abs(known[p][3] - found[p][2]) > 1 or known[p][4])]
         gone = [r for p, r in known.items() if p not in found and not r[4]]
+        # 图先被本地实例扫到、随后才登记成云端的：只改归属，不用重新解析
+        moved = [(found[p][0], known[p][0]) for p in mine if p in known and known[p][5] != found[p][0]]
+        if moved:
+            with self.lock:
+                self.db.executemany("UPDATE outputs SET iid=? WHERE id=?", moved)
 
         # 被改名/挪动的文件：新路径的 (大小, 时间) 跟消失的记录一致 → 接上原记录
         # 只在「指纹两边都唯一」时才接：同一秒批量出的图大小可能一样，
@@ -383,7 +402,7 @@ class OutputIndex:
             self.db.commit()
         # removed：在文件夹里被删掉的。以前不报这个数，只删了文件时前端不刷新，
         # 网格里还挂着已删除的记录
-        return {"added": len(still_new), "updated": len(changed), "missing": missing,
+        return {"added": len(still_new), "updated": len(changed) + len(moved), "missing": missing,
                 "removed": removed + len(grid_ids),
                 "relinked": relinked, "total_files": len(found)}
 
@@ -554,6 +573,10 @@ class OutputIndex:
             self._delete_row(oid)
             self.db.execute("DELETE FROM collection_items WHERE oid=?", (oid,))
             self.db.commit()
+
+    def instance_counts(self):
+        with self.lock:
+            return dict(self.db.execute("SELECT iid, COUNT(*) FROM outputs WHERE missing=0 GROUP BY iid"))
 
     def count(self):
         with self.lock:

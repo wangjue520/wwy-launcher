@@ -690,8 +690,17 @@
         summary: "同时开着图片反推和 WebUI / ComfyUI，或者同时开着好几个实例时：谁要干活，闲着的就先把显存让出来",
         details: ["实例开始出图 → 启动器的反推模型马上释放，其它闲着的实例把模型从显卡挪回内存",
           "启动器要反推 → 闲着的 WebUI / ComfyUI 把模型挪回内存；正在出图的不动"],
-        actions: [{ id: "free_all", label: "现在就释放全部显存" }] }] }),
-      labs_set: () => ok({ ok: true }),
+        actions: [{ id: "free_all", label: "现在就释放全部显存" }] },
+        { key: "xgc_cloud", title: "仙宫云", since: "4.0.000", on: !!window.__mockXgc, ready: !!window.__mockXgc,
+          summary: "没有好显卡也能用：在启动器里租仙宫云的显卡，ComfyUI、Forge Neo 和 LoRA 训练器都能在云端跑，用法跟本机一样",
+          details: ["云端实例由仙宫云按时间收费。关掉启动器、切回本地、关掉这个开关都不会关机，用完要点「停止」"], actions: [] }] }),
+      labs_set: (key, on) => {
+        if (key === "xgc_cloud") {
+          window.__mockXgc = on;
+          App.onEvent({ scope: "labs", type: "update", features: [{ key, on, ready: on, note: "" }] });
+        }
+        return ok({ ok: true });
+      },
       labs_action: () => ok({ ok: true, lines: ["「ComfyUI（演示）」：已释放（约 9.8 GB）", "「Forge Neo（演示）」：正在出图，没动"] }),
       proxy_set: (on, url) => ok({ ok: true, url: url ? "http://127.0.0.1:" + String(url).replace(/\D/g, "").slice(-5) : "",
         status: on ? "（预览模式）已开启" : "（预览模式）未开启" }),

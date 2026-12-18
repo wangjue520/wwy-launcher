@@ -894,6 +894,11 @@ def sync_venv_pyvenv_cfg(root_dir, python_exe, log_cb=None):
     if not os.path.exists(cfg_path):
         return False
 
+    # An explicit selection of this very venv is not its base interpreter.
+    # Pointing "home" back to Scripts would make the launcher stub recursive.
+    if os.path.normcase(os.path.abspath(python_exe)) == os.path.normcase(
+            os.path.abspath(os.path.join(root_dir, "venv", "Scripts", "python.exe"))):
+        return False
     expected_home = os.path.dirname(python_exe)
     if not expected_home:
         return False
@@ -967,8 +972,10 @@ def _venv_health(venv_dir):
     if not os.path.exists(py):
         return "broken"
     try:
+        env = {k:v for k,v in os.environ.items() if k.upper() not in _ENV_STRIP_EXACT
+               and not k.upper().startswith(_ENV_STRIP_PREFIX)}
         r = subprocess.run([py, "-m", "pip", "--version"],
-                           capture_output=True, timeout=30)
+                           capture_output=True, timeout=30, env=env)
         return "ok" if r.returncode == 0 else "broken"
     except Exception:
         return "unknown"
@@ -1244,6 +1251,9 @@ def _torch_compat_overrides(cfg, root_dir, notes=None):
 _ENV_STRIP_EXACT = {
     "PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONUSERBASE",
     "VIRTUAL_ENV", "VIRTUAL_ENV_PROMPT", "__PYVENV_LAUNCHER__",
+    # webui.bat checks SKIP_VENV even with a valid VENV_DIR. Never inherit
+    # another launcher's interpreter, pip target or command line.
+    "SKIP_VENV", "VENV_DIR", "PYTHON", "COMMANDLINE_ARGS", "UV_PROJECT_ENVIRONMENT", "UV_PYTHON",
     "PIP_TARGET", "PIP_USER", "PIP_REQUIRE_VIRTUALENV",
     "PIP_NO_INDEX", "PIP_FIND_LINKS", "PIP_CONSTRAINT", "PIP_REQUIRE_HASHES",
     "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",

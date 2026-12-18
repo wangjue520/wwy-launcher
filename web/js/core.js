@@ -376,6 +376,7 @@
       const idx = visible.indexOf(navName);
       code.textContent = String(idx + 1).padStart(2, "0") + " // " + (PAGE_CODES[name] || name.toUpperCase());
     }
+    if (App.cloud?.route?.(name)) return;
     const mod = App.pages[name];
     if (mod && mod.onShow) mod.onShow();
   };

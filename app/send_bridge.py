@@ -336,6 +336,21 @@ def match_file(name, options):
     return None
 
 
+def remap_modules(text, options):
+    """本机和云端的 VAE / 文本编码器常常只是文件名不同（C 站版会把名字重复一遍、加 _1）。
+    网页按名字找不到就直接忽略，出图报没有 VAE，所以换成对方有的名字；认不准的不动。"""
+    names = [os.path.splitext(os.path.basename(str(o)))[0] for o in options or []]
+
+    def swap(m):
+        want = m.group(2).strip().strip('"')
+        if not names or want in names:
+            return m.group(0)
+        a = _squash(want)
+        hits = [n for n in names if len(_squash(n)) >= 8 and (_squash(n) in a or a in _squash(n))] if len(a) >= 8 else []
+        return m.group(1) + hits[0] if len(hits) == 1 else m.group(0)
+    return re.sub(r"(\bModule \d+: )([^,\n]+)", swap, text)
+
+
 def _squash(s):
     return re.sub(r"[^a-z0-9]", "", str(s or "").lower())
 
@@ -783,23 +798,49 @@ _LIST_QUERIES = {
 }
 
 
-def comfy_lists(base, session=None, timeout=8):
-    """问 ComfyUI 它下拉框里有哪些模型（含共享模型库 / extra_model_paths 里的）"""
-    s = session or _session()
-    out, cache = {}, {}
-    for key, (cls, inp) in _LIST_QUERIES.items():
-        if cls not in cache:
-            try:
-                r = s.get(f"{base}/object_info/{cls}", timeout=timeout)
-                cache[cls] = (r.json() or {}).get(cls) if r.status_code == 200 else None
-            except Exception:
-                cache[cls] = None
-        out[key] = _combo(cache[cls], inp) if cache[cls] else []
+def webui_modules(base, session=None, timeout=15):
+    """问 WebUI 它认得哪些 VAE / 文本编码器；问不到就给空的"""
     try:
-        r = s.get(f"{base}/embeddings", timeout=timeout)
-        out["embeddings"] = [str(x) for x in (r.json() or [])] if r.status_code == 200 else []
+        r = (session or _session()).get(f"{base}/sdapi/v1/sd-modules", timeout=timeout)
+        return [x["model_name"] for x in r.json()] if r.status_code == 200 else []
     except Exception:
-        out["embeddings"] = []
+        return []
+
+
+def comfy_lists(base, session=None, timeout=8):
+    """并发核对下拉列表。共用一个等待期限，慢的项目按空列表处理。"""
+    from concurrent.futures import ThreadPoolExecutor, wait
+    deadline = time.monotonic() + timeout
+
+    def ask(path):
+        try:
+            if session is None:
+                with _session() as client:
+                    r = client.get(base + path, timeout=timeout)
+            else:
+                r = session.get(base + path, timeout=timeout)
+            return r.json() if r.status_code == 200 else None
+        except Exception:
+            return None
+
+    paths = {cls: "/object_info/" + cls for cls, _ in _LIST_QUERIES.values()}
+    paths["embeddings"] = "/embeddings"
+    pool = ThreadPoolExecutor(len(paths))
+    try:
+        jobs = {key: pool.submit(ask, path) for key, path in paths.items()}
+        done, _ = wait(jobs.values(), timeout=max(0, deadline - time.monotonic()))
+        found = {key: job.result() for key, job in jobs.items() if job in done}
+    finally:
+        # requests 的读取超时只限制两次收包的间隔，退出时不能再次等待慢响应。
+        pool.shutdown(wait=False, cancel_futures=True)
+    out = {}
+    for key, (cls, inp) in _LIST_QUERIES.items():
+        try:
+            out[key] = _combo((found.get(cls) or {}).get(cls), inp)
+        except (AttributeError, TypeError, KeyError, IndexError):
+            out[key] = []
+    names = found.get("embeddings")
+    out["embeddings"] = [str(x) for x in names] if isinstance(names, list) else []
     return out
 
 
@@ -823,14 +864,14 @@ def _post(base, path, body, session, timeout=8):
         raise BridgeError(f"返回的不是 JSON（HTTP {r.status_code}）", "bad_reply")
 
 
-def post_comfy(base, item, session=None):
+def post_comfy(base, item, session=None, timeout=15):
     """item: {"id", "name", "workflow"|"api"}。返回插件的回复 {"ok","clients","queued"}"""
-    return _post(base, "/wwy_bridge/load", item, session or _session(), timeout=15)
+    return _post(base, "/wwy_bridge/load", item, session or _session(), timeout=timeout)
 
 
-def post_webui(base, item, session=None):
+def post_webui(base, item, session=None, timeout=8):
     """item: {"id", "infotext", "tab"}。返回 {"ok","clients","queued"}"""
-    return _post(base, "/wwy_bridge/send", item, session or _session())
+    return _post(base, "/wwy_bridge/send", item, session or _session(), timeout=timeout)
 
 
 def wait_ack(base, cid, wait=8.0, session=None, poll=0.4):

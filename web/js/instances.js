@@ -34,8 +34,7 @@
     $$(".nav-multi").forEach((b) => { b.hidden = !m; });
     $("#inst-switch").hidden = !m;
     $("#launch-instances").hidden = !m;
-    const og = $("#of-inst-group");
-    if (og) og.hidden = !m;
+    // 输出管理的「实例」列表由 outputs.js 按来源个数决定显示（本机多实例或有仙宫云实例时）
     // 多实例时「环境部署」从侧栏收进「实例管理」页：部署新实例的入口统一在
     // 实例管理里（「部署新的实例…」按钮会跳到部署页），侧栏不再单列一个。
     // 页面本身保留；回到单实例时恢复显示。
@@ -44,7 +43,7 @@
     // 版本管理不占侧栏：多实例时入口在实例管理页，单实例时在环境部署页
     const dv = $("#deploy-versions-row");
     if (dv) dv.hidden = m;
-    if (!m && App.currentPage === "instances") App.showPage("launch");
+    if (!m && App.currentPage === "instances" && !App.cloud?.enabled()) App.showPage("launch");
   }
 
   function applyKindTexts() {
@@ -85,6 +84,7 @@
       // 当前实例被删掉了（后端已经切到别的实例）→ 重载让各页面换成新实例的配置
       if (wasActive && r.active !== wasActive) { reloadKeepPage(); return; }
       checkKindChanged(r);
+      return true;
     } catch (e) { console.error(e); }
   }
   App.refreshInstances = refresh;
@@ -501,6 +501,21 @@
 
   App.pages.instances = {
     init(state) {
+      const reloadList = $("#inst-refresh");
+      reloadList.onclick = async () => {
+        if (reloadList.disabled || App.cloud?.enabled()) return;
+        reloadList.disabled = true;
+        const status = $("#inst-refresh-status");
+        status.textContent = "正在刷新…";
+        try {
+          status.textContent = await refresh() ? "上次刷新 " + new Date().toLocaleTimeString() : "刷新失败，请重试";
+        } finally { reloadList.disabled = false; }
+      };
+      window.addEventListener("keydown", e => {
+        if (e.key !== "F5" || App.currentPage !== "instances" || App.cloud?.enabled() || e.ctrlKey || e.shiftKey) return;
+        e.preventDefault();
+        if (!e.repeat && $("#modal-mask").hidden) reloadList.click();
+      });
       $("#inst-switch-select").addEventListener("change", (e) => switchTo(e.target.value));
       $("#inst-add").addEventListener("click", addInstance);
       $("#inst-found-rescan").addEventListener("click", () => renderFound(true));
@@ -509,6 +524,7 @@
       // 在资源管理器里删掉实例文件夹再切回来：刷新一下实例列表，马上能看到「目录已删除」
       let lastFocus = 0;
       window.addEventListener("focus", () => {
+        if (App.cloud?.enabled()) return;
         if (Date.now() - lastFocus < 5000) return;
         lastFocus = Date.now();
         refresh();

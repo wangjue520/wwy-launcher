@@ -37,6 +37,9 @@
     // 液态玻璃：结构沿用极简（base），再叠一层玻璃材质 + 流动背景（js/liquid.js）
     { id: "liquid-light", label: "液态玻璃 · 浅色", css: ["themes/minimal.css", "themes/liquid.css"], base: "minimal", splash: "liquid" },
     { id: "liquid-dark", label: "液态玻璃 · 深色", css: ["themes/minimal.css", "themes/liquid.css"], base: "minimal", splash: "liquid" },
+    // 液态玻璃 · 剪影：样式沿用深色（skin: "liquid-dark"），tone: "figure" → 壁纸换成虚化剪影 + 字符点阵
+    // （js/liquid-figure.js），liquid-figure.css 只调透明度和颜色
+    { id: "liquid-figure", label: "液态玻璃 · 剪影", css: ["themes/minimal.css", "themes/liquid.css", "themes/liquid-figure.css"], base: "minimal", splash: "liquid", skin: "liquid-dark", tone: "figure" },
     // 新拟物（Neumorphism）：结构沿用极简（base），themes/neumorph.css 换成同色凸起 / 凹陷的软阴影材质
     { id: "neu-light", label: "新拟物 · 浅色（无开屏动画）", css: ["themes/minimal.css", "themes/neumorph.css"], base: "minimal", splash: "none" },
     { id: "neu-dark", label: "新拟物 · 深色（无开屏动画）", css: ["themes/minimal.css", "themes/neumorph.css"], base: "minimal", splash: "none" },

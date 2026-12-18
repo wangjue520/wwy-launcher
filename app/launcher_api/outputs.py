@@ -3,10 +3,13 @@
 输出管理器：扫输出目录、缩略图、详情、对比、收藏。
 """
 import os
+import re
 import shutil
 import subprocess
+import threading
 from datetime import datetime
 
+import cloud_folders
 import config_manager as cm
 import meta_engine as me
 import model_library as ml
@@ -18,7 +21,15 @@ from launcher_api import library as api_library
 from launcher_api.common import APP_DIR, _fmt_size
 
 
+_SCAN_LOCK = threading.RLock()
+
+
 def _outidx(self):
+    with _SCAN_LOCK:
+        return _init_index(self)
+
+
+def _init_index(self):
     """索引和文件服务都是用到时才建，不拖慢启动"""
     if getattr(self, "_out_index", None) is None:
         self._out_index = oi.OutputIndex(char_dirs=[os.path.join(APP_DIR, "wd_tagger_models")])
@@ -33,30 +44,74 @@ def _output_sources(self):
         info = api_library.instance_output_info(c)
         if info:
             out.append((iid, info["scan"]))
+    # Local copies are kept when switching modes or logging out, like other local output files.
+    cache = os.path.join(APP_DIR, "launcher_data", "cloud", "outputs")
+    if os.path.isdir(cache):
+        with os.scandir(cache) as entries:
+            for e in entries:
+                if re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", e.name) and e.is_dir(follow_symlinks=False):
+                    out.append(("xgc:"+e.name, [e.path]))
     return out
+
+
+def _cloud_instances(self):
+    session = getattr(self, "_xgc", None)
+    if not session:
+        return {}
+    with session._lock:
+        return {"xgc:"+iid: ("仙宫云 · " + (session.labels.get(iid) or item.get("alias") or item.get("name") or iid[-5:]),
+                             item.get("status") == "running") for iid,item in session.known.items()}
+
+
+def _cloud_info(iid, known):
+    return known.get(iid, ("仙宫云 · " + iid[4:][-5:], False))
 
 
 def _api_outputs_info(self):
     idx = _outidx(self)
-    insts = [{"id": iid, "name": n} for iid, n, _c in api_library._all_instance_cfgs(self)]
+    counts = idx.instance_counts()
+    insts = [{"id": iid, "name": n, "cloud": False, "count": counts.get(iid, 0),
+              "running": bool(self._runners.get(iid) and self._runners[iid].running())}
+             for iid, n, _c in api_library._all_instance_cfgs(self)]
+    sources = _output_sources(self)
+    known = _cloud_instances(self)
+    clouds = []
+    for iid in dict.fromkeys([i for i, _ in sources if str(i).startswith("xgc:")] + list(known)):
+        name, running = _cloud_info(iid, known)
+        clouds.append(dict(id=iid, name=name, running=running, cloud=True, count=counts.get(iid, 0)))
     return {"ok": True, "base": self._out_base, "token": self._out_token, "count": idx.count(),
-            "scanning": idx.scanning, "instances": insts, "multi": cm.multi_enabled(self.cfg),
+            "scanning": idx.scanning, "instances": insts + clouds, "multi": bool(clouds) or cm.multi_enabled(self.cfg),
             "collections": idx.collections(), "fts": idx.fts,
             "char_dict": len(idx.chars.names),
             "running": api_library._any_instance_running(self),
-            "dirs": [d for _iid, ds in _output_sources(self) for d in ds]}
+            "dirs": [d for _iid, ds in sources for d in ds]}
 
 
 def _api_outputs_scan(self):
     idx = _outidx(self)
-    if self._out_scan_thread and self._out_scan_thread.is_alive():
-        return {"ok": True, "busy": True}
-
     def work():
-        res = idx.scan(_output_sources(self),
-                       progress=lambda p: self._emit("outputs", "scan_progress", **p))
-        self._emit("outputs", "scan_done", count=idx.count(), **res)
-    self._out_scan_thread = self._spawn(work, name="outputs-scan")
+        try:
+            while True:
+                res = idx.scan(_output_sources(self),
+                               progress=lambda p: self._emit("outputs", "scan_progress", **p),
+                               owned=cloud_folders.owned(os.path.join(APP_DIR, "launcher_data", "cloud")))
+                self._emit("outputs", "scan_done", count=idx.count(), **res)
+                with _SCAN_LOCK:
+                    if not self._out_scan_pending:
+                        self._out_scan_thread = None
+                        return
+                    self._out_scan_pending = False
+        finally:
+            with _SCAN_LOCK:
+                if self._out_scan_thread is threading.current_thread():
+                    self._out_scan_thread = None
+
+    with _SCAN_LOCK:
+        if self._out_scan_thread and self._out_scan_thread.is_alive():
+            self._out_scan_pending = True
+            return {"ok": True, "busy": True}
+        self._out_scan_pending = False
+        self._out_scan_thread = self._spawn(work, name="outputs-scan")
     return {"ok": True}
 
 
@@ -74,6 +129,8 @@ def _api_outputs_detail(self, oid):
         return {"ok": False, "error": "记录不存在"}
     names = {iid: n for iid, n, _c in api_library._all_instance_cfgs(self)}
     d["instance_name"] = names.get(d["iid"], "")
+    if str(d["iid"]).startswith("xgc:"):
+        d["instance_name"] = _cloud_info(d["iid"], _cloud_instances(self))[0]
     d["size_text"] = _fmt_size(d["size"] or 0)
     d["time_text"] = datetime.fromtimestamp(d["mtime"] or 0).strftime("%Y-%m-%d %H:%M:%S")
     d["exists"] = bool(d["path"] and os.path.isfile(d["path"]))

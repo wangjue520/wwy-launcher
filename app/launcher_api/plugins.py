@@ -754,19 +754,13 @@ def _ext_installed_keys(info):
     return slugs, keys, ids
 
 
-def _api_ext_search(self, query, iid=None):
-    """
-    插件管理页的「安装新插件」：粘贴的是 git 地址就直接返回地址；否则联网搜索——
-    ComfyUI 搜 Comfy 注册表（和 Manager 同一个源），WebUI 搜 A1111 官方扩展索引
-    """
-    cfg, info, comfy_dir = _ext_target(self, iid)
+def _search_index(self, query, comfy):
     q = (query or "").strip()
     if not q:
         return {"ok": False, "error": "输入插件名字、关键词，或者粘贴 GitHub 地址"}
     url = plreg.normalize_git_url(q)
     if url:
         return {"ok": True, "url": url, "folder": plreg.repo_folder(url), "items": []}
-    comfy = info["kind"] == "comfyui"
     try:
         if comfy:
             items = plreg.registry_search(lambda u: _pr_get_json(self, u), q)
@@ -777,6 +771,21 @@ def _api_ext_search(self, query, iid=None):
     except Exception as e:
         src = "ComfyUI 注册表（api.comfy.org）" if comfy else "WebUI 扩展索引（GitHub）"
         return {"ok": False, "error": f"搜索失败：连不上{src}（{e}）。也可以直接粘贴插件的 GitHub 地址安装"}
+    return {"ok": True, "items": items, "comfy": comfy,
+            "source": "ComfyUI 注册表" if comfy else "WebUI 扩展索引"}
+
+
+def _api_ext_search(self, query, iid=None):
+    """
+    插件管理页的「安装新插件」：粘贴的是 git 地址就直接返回地址；否则联网搜索——
+    ComfyUI 搜 Comfy 注册表（和 Manager 同一个源），WebUI 搜 A1111 官方扩展索引
+    """
+    cfg, info, comfy_dir = _ext_target(self, iid)
+    comfy = info["kind"] == "comfyui"
+    response = _search_index(self, query, comfy)
+    if not response.get("items"):
+        return response
+    items = response["items"]
     slugs, keys, ids = _ext_installed_keys(info)
     for it in items:
         u = it.get("url") or ""

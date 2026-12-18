@@ -1136,6 +1136,7 @@ textarea.ta-prompt {
 .lab-item { padding: 8px 12px 10px; background: var(--input-bg); border: 1px solid var(--line-2); }
 .lab-item .chk-row b { font-weight: 600; margin-right: 8px; }
 .lab-since { font: 10px var(--mono); color: var(--text-faint); margin-left: 8px; }
+.lab-note { margin: 0 0 4px 26px; color: var(--text); }
 .lab-details { margin: 2px 0 0 26px; padding: 0 0 0 16px; color: var(--text-faint); font-size: 12px; line-height: 1.7; user-select: text; }
 .lab-actions { display: flex; align-items: center; gap: 10px; margin: 8px 0 0 26px; }
 .lab-actions .hint { margin: 0; white-space: pre-line; }

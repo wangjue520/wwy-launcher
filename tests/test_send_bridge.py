@@ -280,6 +280,53 @@ class _Runner:
         return {"running": True, "state": "ready", "url": self.url}
 
 
+class ModelListsTest(unittest.TestCase):
+    def test_parallel_six_nodes_and_embeddings(self):
+        barrier = threading.Barrier(7)
+        def get(url, timeout):
+            barrier.wait(2)
+            name = url.rsplit("/", 1)[-1]
+            spec = dict(input=dict(required=dict(clip_name=[["qwen"]], type=[["sdxl"]])))
+            value = ["easynegative"] if name == "embeddings" else {name: spec}
+            return mock.Mock(status_code=200, json=lambda: value)
+        session = mock.Mock()
+        session.get.side_effect = get
+        lists = sb.comfy_lists("http://127.0.0.1", session, timeout=20)
+        self.assertEqual(session.get.call_count, 7)
+        self.assertTrue(all(c.kwargs["timeout"] == 20 for c in session.get.call_args_list))
+        self.assertEqual(lists["clip"], ["qwen"])
+        self.assertEqual(lists["clip_types"], ["sdxl"])
+        self.assertEqual(lists["embeddings"], ["easynegative"])
+
+    def test_local_refused_returns_empty_without_retry(self):
+        session = mock.Mock()
+        session.get.side_effect = ConnectionRefusedError()
+        start = time.monotonic()
+        lists = sb.comfy_lists("http://127.0.0.1", session)
+        self.assertLess(time.monotonic()-start, 2)
+        self.assertFalse(any(lists.values()))
+        self.assertEqual(session.get.call_count, 7)
+        self.assertTrue(all(c.kwargs["timeout"] == 8 for c in session.get.call_args_list))
+
+    def test_stuck_or_malformed_node_preserves_other_results(self):
+        release = threading.Event()
+        def get(url, timeout):
+            if url.endswith("/LoraLoader"):
+                release.wait(3)
+            data = ["fast"] if url.endswith("/embeddings") else ["invalid node"]
+            return mock.Mock(status_code=200, json=lambda: data)
+        session = mock.Mock()
+        session.get.side_effect = get
+        start = time.monotonic()
+        try:
+            lists = sb.comfy_lists("http://127.0.0.1", session, timeout=.25)
+            self.assertLess(time.monotonic()-start, 1.5)
+            self.assertEqual(lists["embeddings"], ["fast"])
+            self.assertFalse(lists["clip"] or lists["loras"])
+        finally:
+            release.set()
+
+
 class SendToTest(_Base):
     def setUp(self):
         super().setUp()
@@ -340,6 +387,19 @@ class SendToTest(_Base):
         r = self.api.send_to("webui", {"from": "meta"})
         self.assertFalse(r["ok"])
         self.assertIn("重启", r["error"])
+
+    def test_local_and_cloud_timeouts_even_with_same_address(self):
+        from launcher_api import send
+        self.api._runners["cf"] = _Runner(self.base)
+        self.srv.st["endpoint"] = "/wwy_bridge/load"
+        target = dict(id="abc", name="cloud", ready=True, running=True, url=self.base,
+                      post=lambda item: dict(ok=True, queued=True, loading=True))
+        with mock.patch.object(sb, "comfy_lists", return_value={}) as lists:
+            self.assertTrue(self.api.send_to("comfy", {"from": "meta"})["ok"])
+            self.assertEqual(lists.call_args.kwargs["timeout"], 8)
+            result = send._send_impl(self.api, "comfy", {"from": "meta"}, "abc", "", target)
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(lists.call_args.kwargs["timeout"], 20)
 
     def test_comfy_builds_workflow(self):
         self.api._runners["cf"] = _Runner(self.base)

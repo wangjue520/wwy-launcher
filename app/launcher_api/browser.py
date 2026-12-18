@@ -90,9 +90,11 @@ def _on_download(self, d):
     version_id = m.group(1)
     name = os.path.basename(str(d.get("filename") or "").replace("\\", "/")).strip()
     st = _st(self)
+    session = getattr(self,"_xgc",None)
+    destination, identity = session.browser_destination() if session else (None, None)
     with st["lock"]:
         for t in st["tasks"]:
-            if t["version_id"] == version_id and t["name"] == name and t["state"] in ("queued", "preparing", "downloading"):
+            if t.get("_target")==destination and t["version_id"] == version_id and t["name"] == name and t["state"] in ("queued", "preparing", "downloading"):
                 _toast(self, f"已经在下了：{name}\n进度看启动器的「模型下载」页。")
                 return
         st["seq"] += 1
@@ -101,6 +103,7 @@ def _on_download(self, d):
             "state": "queued", "downloaded": 0, "total": int(d.get("size") or 0),
             "folder": "", "dest": "", "path": "", "error": "", "note": "",
             "_url": d.get("url") or "", "_from": d.get("from") or "", "_cancel": threading.Event(),
+            "_target":destination, "_identity":identity if destination else None,
         }
         st["tasks"].append(task)
         done = [t for t in st["tasks"] if t["state"] in ("done", "error", "cancelled")]
@@ -176,6 +179,35 @@ def _run_task(self, task):
         real = None
     if real:
         role = real
+    if task.get("_target"):
+        import tempfile
+        session = self._xgc
+        req = task["_target"]
+        if not session.api or session.api is not task["_identity"]:
+            raise cd.CivitaiError("仙宫云登录状态已改变，未传输")
+        if not role or not req.get("running"):
+            raise cd.CivitaiError("请先启动目标实例，并确认下载的是可识别的模型")
+        task["state"]="downloading"
+        task["folder"]="仙宫云 · "+req["iid"][-5:]+" / "+role
+        def progress(done,total):
+            task["downloaded"],task["total"]=done,total or task["total"]
+            _push(self,task)
+        with tempfile.TemporaryDirectory(prefix="wwy-browser-") as tmp:
+            path,ok=cd.download_file(signed,tmp,None,progress_cb=progress,cancel_flag=task["_cancel"].is_set)
+            if ok is False or task["_cancel"].is_set() or session.api is not task["_identity"]:
+                raise cd.CivitaiError("已取消或校验失败")
+            def report(message):
+                if task["_cancel"].is_set() or session.api is not task["_identity"]:
+                    raise cd.CivitaiError("已取消")
+                task["folder"]="仙宫云 · "+req["iid"][-5:]+" · "+message
+                _push(self,task)
+            result=session.request("upload",dict(req,paths=[path],role=role),
+                                   observer=report, identity=task["_identity"])
+            if not result.get("ok"):
+                raise cd.CivitaiError(result.get("error") or "传输失败")
+        task["state"],task["note"]="done","已下载至仙宫云 · "+req["iid"][-5:]+" / "+role
+        _push(self,task)
+        return
     dest, folder = api_civitai._role_dest(self, role, default_folder)
     if not dest:
         raise cd.CivitaiError("没能确定保存位置：请先在「一键启动」页设置好实例的根目录")

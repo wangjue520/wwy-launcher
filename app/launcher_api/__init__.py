@@ -66,13 +66,14 @@ from launcher_api import selfupdate
 from launcher_api import perf
 from launcher_api import diag
 from launcher_api import link
+from launcher_api import cloud
 from launcher_api import pack
 from launcher_api import labs
 from launcher_api.core import LauncherApi
 
 MODULES = (
     common, core, deploy, deploy_comfy, amd, instances, outputs, civitai, browser, h3, catalog, models, library,
-    plugins, versions, trainer, wd14, vlm, imageinfo, send, selfupdate, perf, diag, link, pack, labs,
+    plugins, versions, trainer, wd14, vlm, imageinfo, send, selfupdate, perf, diag, link, cloud, pack, labs,
 )
 
 

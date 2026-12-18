@@ -43,6 +43,7 @@ def _api_civitai_fetch(self, text):
                     role = real
                 fdest, ffolder = _role_dest(self, role, default_folder)
                 f["_auto_dest"] = fdest
+                f["_cloud_role"] = role
                 label = cd.ROLE_LABELS.get(role, info["model_type"])
                 files.append({"name": f["name"], "sizeKB": f.get("sizeKB") or 0,
                               "primary": bool(f.get("primary")), "role": role or "",

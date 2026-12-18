@@ -1,0 +1,254 @@
+#x-switch,.x-row,.x-strip{display:flex;gap:9px;align-items:center;flex-wrap:wrap}
+#x-switch{margin:0 0 15px}
+#x-switch span,.x-strip span{color:var(--text-dim);font-size:13px}
+#x-panel [hidden],#x-panel[hidden],#x-switch[hidden],.x-strip[hidden],#x-lora[hidden]{display:none!important}
+#x-panel .card{margin-bottom:14px;min-width:0}
+#x-panel .x-row{margin:11px 0}
+#x-panel .x-flex{flex:1 1 210px;min-width:0;max-width:100%}
+#x-panel input[type=password],#x-panel input[type=text],#x-panel select{min-width:0;max-width:100%;color:var(--text);background:var(--input-bg);border:1px solid var(--border);padding:9px 10px;font-size:13px}
+#x-panel summary{font-weight:600;cursor:pointer;padding:4px 0;font-size:14px}
+#x-panel .hint,.x-strip{line-height:1.65;overflow-wrap:anywhere}
+#x-panel .x-stat{font:12px/1.6 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;margin-top:8px}
+#x-panel .x-fields{display:grid;grid-template-columns:minmax(84px,auto) minmax(0,1fr);gap:10px 14px;align-items:center;margin:14px 0;font-size:13px}
+#x-panel .x-sticky{position:sticky;top:0;z-index:5;border-left:4px solid var(--blue);background:var(--panel);padding:9px 14px;margin-bottom:14px;box-shadow:var(--shadow)}
+#x-panel .x-sticky.bad{border-color:var(--danger)}
+.x-strip{padding:9px 14px;border:1px solid var(--border);background:var(--panel);margin-bottom:14px;font-size:13px;break-inside:avoid}
+.x-strip span{flex:1 1 200px}
+#x-panel pre{max-height:230px;white-space:pre-wrap;overflow:auto;word-break:break-all;font:12px/1.6 var(--mono);background:var(--panel-2);padding:10px}
+#x-panel .x-files{max-height:316px;overflow:auto}
+#x-panel .x-file{border-bottom:1px solid var(--line);padding:7px 0;font-size:13px;overflow-wrap:anywhere}
+#x-panel .x-file span{flex:1 1 200px}
+#x-panel .x-title{font-size:16px;font-weight:700}
+#x-panel .x-eyebrow{font:11px var(--mono);letter-spacing:.12em;color:var(--text-faint);margin-bottom:6px}
+#x-panel button{white-space:normal}
+#x-panel label{font-size:13px}
+#x-panel .x-end{margin-left:auto}
+#x-panel .x-usage{font-size:12px;color:var(--text-dim)}
+#x-panel details+details{margin-top:10px}
+
+
+.x-only, #x-quick[hidden],#x-side[hidden],#x-nav-progress[hidden],.x-area [hidden],#x-main [hidden],#x-panel[hidden],#x-switch[hidden],#x-summary[hidden]{display:none!important}
+body.x-mode #page-launch>:not(#x-panel):not(#x-console-box),
+body.x-mode #inst-switch,body.x-mode #global-status,body.x-mode #h3-card,
+body.x-mode #page-civitai .card:has(#x-local-dest),
+body.x-mode :is(#page-settings,#page-instances,#page-versions,#page-deploy)>:not(.x-only),
+body.x-mode .nav-item[data-page="deploy"], body.x-mode #x-panel #x-notice:has(#x-cancel:not([hidden])),
+body.x-mode #x-lora:disabled,body.x-library :is(#md-batch,#md-batch-cancel,#md-organize,#md-organize-undo,#md-delete,#md-preview-del,#md-preview-set,#x-lora),
+body.x-mode #page-extensions :is(#ext-check-upd,#ext-update-all,#ext-open-dir,#ext-cancel,#ext-target-sel),
+body.x-trainer #page-extensions>:not(#x-node-tools),body.x-trainer #x-tools,body:not(.x-trainer) #x-no-plugins,
+body.x-mode:not(.x-library) #x-pick{display:none!important}
+body.x-mode .nav-item[data-page="instances"][hidden]{display:flex!important}
+body.x-mode .x-only:not([hidden]){display:block!important}
+body.x-mode .x-only.x-bar:not([hidden]),body.x-online #x-console-box.x-only{display:flex!important}
+body.x-mode:not(.x-online) #page-launch #x-console-box{display:none!important}
+body.x-mode #page-settings.active,body.x-mode #page-deploy.active{columns:auto!important;display:block!important}
+/* 侧栏「本地 / 仙宫云」：两个标签 + 底线，颜色全部取侧栏自己的文字色，各主题通用（不用 .btn，免得主题给按钮加箭头、色块） */
+#x-switch.x-modes{margin:0 12px 10px;display:flex;gap:0;flex:none;padding:0;background:none;border:0;
+  border-bottom:1px solid color-mix(in srgb,currentColor 22%,transparent)}
+#x-switch .x-mode-tab{flex:1;min-width:0;height:30px;padding:0 6px;background:none;border:0;border-radius:0;box-shadow:none;cursor:pointer;
+  position:relative;font:inherit;font-size:12.5px;font-weight:600;letter-spacing:.08em;white-space:nowrap;color:inherit;opacity:.5;transition:opacity .15s}
+#x-switch .x-mode-tab:hover{opacity:.8}
+#x-switch .x-mode-tab.on{opacity:1}
+#x-switch .x-mode-tab::after{content:"";position:absolute;left:22%;right:22%;bottom:-1px;height:2px;background:var(--x-acc,var(--yel,#fff200));transform:scaleX(0);transition:transform .2s}
+#x-switch .x-mode-tab.on::after{transform:none}
+#x-switch .x-mode-tab:focus-visible{outline:1px dashed currentColor;outline-offset:-3px}
+#x-side{padding:6px 8px;margin-bottom:8px}
+#x-side #x-instance{background:transparent;border:none;color:inherit;flex:1;min-width:0;max-width:100%;width:100%;height:25px;font:inherit;font-size:12px;padding:0}
+#x-side #x-instance option{color:#111;background:#fff}
+#x-instance option{background:var(--ink-2);color:#eee}
+#x-quick,#x-queue{display:flex;cursor:pointer;font:inherit;align-items:center;width:100%;margin:0;box-sizing:border-box}
+#x-queue{margin-top:6px}
+#x-quick-action{margin-left:auto;font-size:11px}
+#x-console-box{flex-direction:column}
+#x-terminal{white-space:pre-wrap;overflow-wrap:anywhere}
+.x-area .x-row,.x-bar{display:flex;flex-wrap:wrap;gap:9px;align-items:center;margin:10px 0}
+.x-bar{font-size:13px;min-width:0;margin:0 0 10px}
+.x-bar .x-target,.x-progress-text{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1}
+.x-area .x-flex{flex:1 1 190px;min-width:0;}
+.x-area .x-fields{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:14px;margin:15px 0}
+.x-area summary{cursor:pointer;font-weight:650;margin:8px 0}
+.x-area input[type=password], .x-area input[type=text],.x-area select{max-width:100%;min-width:0}
+#x-advanced .x-row input{flex:1;min-width:150px}
+#x-flags{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:5px}
+#x-options #x-flags .chk-row{margin:4px 0}
+#x-advanced .x-row #x-port{flex:0 1 165px}
+#x-edit{margin-left:auto}
+#x-result{max-height:245px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+/* 进度小条：挂在主区域左下角，不进正文。各主题页头高矮、是否浮动都不一样，吸顶会停在页面中间 */
+#main>#x-nav-progress{position:absolute;left:28px;right:auto;top:auto;bottom:18px;z-index:20;display:flex;align-items:center;gap:10px;max-width:min(560px,calc(100% - 56px));margin:0;padding:8px 8px 8px 14px;font-size:13px;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:var(--radius,0);box-shadow:0 8px 24px rgba(0,0,0,.18)}
+#x-nav-progress .x-progress-text{flex:0 1 auto}
+#x-nav-progress .btn{flex:none}
+.x-nav-dot{flex:none;width:8px;height:8px;background:var(--x-acc,var(--yel));animation:x-nav-blink 1.2s ease-in-out infinite}
+@keyframes x-nav-blink{50%{opacity:.25}}
+@media (prefers-reduced-motion:reduce){.x-nav-dot{animation:none}}
+#main:has(>#x-nav-progress:not([hidden])) #content{padding-bottom:78px}
+/* 莱茵底部有一条 36px 的页脚信息，小条要在它上面 */
+:root[data-ui-theme="rhine"] #main>#x-nav-progress{bottom:48px}
+:root[data-ui-theme="rhine"] #main:has(>#x-nav-progress:not([hidden])) #content{padding-bottom:108px}
+#x-sync-status,.x-usage,#x-price{font-size:12px;color:var(--text-dim);overflow-wrap:anywhere}
+#x-manager-actions,#x-wait-place{margin-bottom:15px}
+.x-gpu-row:not([hidden]){display:flex;align-items:center;gap:8px 10px;flex-wrap:wrap;margin:8px 0}
+.x-gpu-row .chk-row,.x-gpu-row .hint{margin:0}
+.x-gpu-row select{width:auto;max-width:100%}
+.x-gpu-chips{display:flex;flex-wrap:wrap;gap:6px}
+.x-gpu-chip{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;font:inherit;font-size:13px;color:inherit;background:transparent;border:1px solid currentColor;border-radius:var(--radius,0);cursor:pointer;opacity:.85}
+.x-gpu-chip:hover:not(:disabled){opacity:1}
+.x-gpu-chip.on{opacity:1;box-shadow:inset 0 -3px 0 var(--x-acc,var(--yel));font-weight:600}
+.x-gpu-chip:focus-visible{outline:2px solid var(--x-acc,var(--yel));outline-offset:2px}
+.x-gpu-chip:disabled{cursor:not-allowed;opacity:.5}
+.x-gpu-chip.on:disabled{opacity:.7}
+.x-gpu-chip b{font-size:11px}
+.x-gpu-chip i{font-style:normal;font-size:11px;opacity:.7}
+#x-workspace{container-type:inline-size}
+.x-refresh-row,.x-refresh-controls{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:8px 0}
+.x-refresh-row{justify-content:space-between}
+.x-refresh-row .card-title,.x-refresh-controls .chk-row,.x-refresh-row .x-refresh-controls{margin:0}
+.x-refresh-controls .chk-row,.x-refresh-controls .x-refresh-time{font-size:12px}
+.x-refresh-controls [aria-busy="true"]{cursor:progress}
+#x-workspace .action-row{flex-wrap:wrap}
+#x-workspace .x-machine .action-row{margin:10px 0 0;padding:0;gap:6px}
+#x-library-box #x-image-filter{width:auto;flex:0 1 175px}
+#x-library-box{scroll-margin-top:12px}
+#x-workspace #x-manager-actions{margin-top:0}
+#x-workspace #x-manage{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:12px 0 18px}
+#x-workspace .x-machine{min-width:0;margin:0;display:flex;flex-direction:column}
+#x-workspace .x-machine.active{box-shadow:inset 4px 0 0 var(--yel);border-color:var(--ink)}
+#x-workspace .x-machine .ir-grid{flex-wrap:wrap;gap:8px}
+#x-workspace .x-machine .ir-grid .ic-cur{white-space:nowrap}
+.x-title-full{min-width:130px;flex:1;overflow-wrap:anywhere;line-height:1.45}
+.x-spec{color:var(--text-dim);font-size:13px;line-height:1.7}
+.x-rate{color:var(--text);font-weight:600}
+.x-fields-mini{display:grid;grid-template-columns:66px 1fr;gap:6px 12px;font-size:12px;overflow-wrap:anywhere;padding:11px 0;margin:9px 0 auto;border-block:1px solid var(--line)}
+.x-fields-mini span:nth-child(odd){color:var(--text-dim)}
+.x-ident{font-family:var(--mono);user-select:text}
+.x-image-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:10px 0;border-bottom:1px solid var(--line);min-width:0;font-size:13px}
+.x-image-desc{flex:1 1 160px;min-width:0;overflow-wrap:anywhere}
+#x-workspace #x-image-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:24px;margin:8px 0 12px}
+#x-image-query{flex:1 1 210px;padding:8px 10px;background:var(--input-bg);border:1px solid var(--line);color:var(--text);font:inherit;min-width:0}
+#x-workspace .x-shortcuts .btn{background:transparent;box-shadow:none;border-color:var(--line);color:var(--text)}
+#x-workspace .x-shortcuts .btn:hover{background:var(--yel);color:var(--ink)}
+#x-workspace .x-shortcuts .btn::after{display:none}
+.x-edit-fields label{display:block;font-size:13px;margin-bottom:12px}
+.x-edit-fields input{display:block;margin-top:6px;width:100%}
+#x-inventory-warning{padding:10px;border-left:4px solid var(--yel);margin-bottom:12px}
+@container (max-width: 965px){
+  #x-workspace #x-manage,#x-workspace #x-image-list{grid-template-columns:minmax(0,1fr)}
+}
+#x-cards .ic-btns,#x-manage .ic-btns{display:flex;flex-wrap:wrap}
+#x-data{margin-top:14px}
+#x-provider details{margin:10px 0}
+#x-provider summary{font-size:13px}
+#x-instance-title{overflow-wrap:anywhere}
+body.x-mode .out-layout{height:calc(100vh - 186px)}
+body.x-mode #page-launch #x-panel{min-width:0}
+body.x-mode #x-panel .inst-cards{grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr))}
+body.x-mode #x-panel #x-open{white-space:nowrap}
+#x-settings-label{overflow-wrap:anywhere}
+/* 下面这些侧栏挤压规则是按终末地主题的侧栏量的，只对它生效；别的主题保持自己的侧栏布局 */
+:root[data-ui-theme="terminal"] #sidebar:has(#x-switch:not([hidden])) #nav{flex:0 1 auto;min-height:120px;overflow-y:auto}
+:root[data-ui-theme="terminal"] #sidebar:has(#x-switch:not([hidden])) #perf-mon:not(.pm-off){min-height:108px;padding-top:5px;padding-bottom:5px}
+#sidebar #x-side,#sidebar #x-switch,#sidebar .sidebar-footer{flex-shrink:0}
+/* 窗口矮时导航改成单行：去掉英文小字、每项定高，别把两行字压成一团（云端多了实例选择，更早进入） */
+@media(max-height:780px){
+  :root[data-ui-theme="terminal"] #sidebar:has(#x-switch:not([hidden])) #nav .nav-item{padding-block:0;min-height:0;height:32px;flex-shrink:0}
+  :root[data-ui-theme="terminal"] #sidebar:has(#x-switch:not([hidden])) #nav .nav-item>span::after{display:none}
+  :root[data-ui-theme="terminal"] #sidebar #perf-mon .pm-box{padding-top:5px;gap:4px}
+  :root[data-ui-theme="terminal"] #sidebar #perf-mon .pm-spark{height:13px}
+}
+/* 莱茵底部还有一条页脚信息，任何高度都要让导航项自己压缩 */
+:root[data-ui-theme="rhine"] #sidebar:has(#x-switch:not([hidden])) #nav{flex:0 1 auto;min-height:0}
+:root[data-ui-theme="rhine"] #sidebar:has(#x-switch:not([hidden])) #nav .nav-item{flex:0 1 auto;height:41px;min-height:22px}
+@media(max-height:800px){:root[data-ui-theme="rhine"] #sidebar:has(#x-switch:not([hidden])) #nav .nav-item{height:34px}}
+@media(max-height:720px){
+  :root[data-ui-theme="terminal"] #sidebar #nav .nav-item{padding-block:0;min-height:22px;height:30px;flex-shrink:1}
+  :root[data-ui-theme="terminal"] #sidebar #nav .nav-item>span::after{display:none}
+  /* 其他主题：导航项按剩余高度自己压扁，底部状态和传输两条始终放得下，不压页脚 */
+  :root:not([data-ui-theme="terminal"]) #sidebar:has(#x-switch:not([hidden])) #nav{flex:0 1 auto;min-height:0}
+  :root:not([data-ui-theme="terminal"]) #sidebar:has(#x-switch:not([hidden])) #nav .nav-item{flex:0 1 auto;height:36px;min-height:22px;padding-block:0}
+  :root[data-ui-theme="rhine"] #sidebar:has(#x-switch:not([hidden])) #nav .nav-item{height:30px}
+  /* 很矮时让位给导航：性能监控放不下两行就自动收起（perfmon.js 会按剩余高度减行） */
+  :root[data-ui-theme="terminal"] #sidebar:has(#x-switch:not([hidden])) #perf-mon:not(.pm-off){min-height:0}
+}
+
+
+
+
+/* 云端实例也用本地那套「高级选项」表单（后端有 config_get 时 body 带 x-cfg） */
+body.x-mode.x-cfg:not(.x-trainer) #page-settings>:is(#s-tune:not([hidden]),.card:has(#s-vram)){display:block!important}
+body.x-mode #page-settings :is(.chk-row:has(#s-listen),.chk-row:has(#s-autolaunch),.chk-row:has(#s-share),label:has(+#s-port),#s-port){display:none!important}
+body.x-cfg #x-flags,body:not(.x-cfg) .x-cfg-note,body.x-trainer .x-cfg-note{display:none!important}
+body.x-mode #page-settings #x-options{margin-bottom:12px}
+
+/* 魔搭中转 */
+#x-ms-box{border:1px solid var(--border);padding:8px 10px;margin:8px 0;background:transparent}
+#x-ms-box .x-row{gap:6px;align-items:center;flex-wrap:wrap}
+#x-ms-state.ok{color:var(--ok,#3fb950)}
+#x-relay-result{flex:1;min-width:200px}
+
+/* 本地 ⇄ 仙宫云 过场（js/cloud.js 的 switchMode）：只盖主区，侧栏照常切换 */
+.x-trans{position:fixed;z-index:9000;overflow:hidden;pointer-events:all;
+  --xt-bg:var(--yel,#fff200);--xt-ink:#121316}
+:root[data-ui-base="minimal"] .x-trans{--xt-bg:var(--m-accent,#3a7afe);--xt-ink:#fff}
+:root[data-ui-theme="vector"] .x-trans{--xt-bg:#14b3b7;--xt-ink:#08191a}
+.x-trans .xt-panel{position:absolute;inset:0;background:var(--xt-bg);color:var(--xt-ink);transform:translateX(-102%);
+  display:flex;align-items:center;
+  background-image:repeating-linear-gradient(0deg,transparent 0 3px,rgba(0,0,0,.035) 3px 4px)}
+.x-trans .xt-edge{position:absolute;top:0;bottom:0;width:18px;
+  background:repeating-linear-gradient(-45deg,var(--xt-ink) 0 7px,var(--xt-bg) 7px 14px)}
+.x-trans .xt-l{left:-18px}.x-trans .xt-r{right:-18px}
+.x-trans .xt-body{display:flex;flex-direction:column;gap:6px;padding-left:clamp(32px,8vw,96px)}
+.x-trans .xt-code{font:600 11px var(--mono);letter-spacing:.24em;opacity:.75}
+.x-trans .xt-title{font:800 clamp(44px,7vw,84px)/1 var(--disp);letter-spacing:.04em}
+.x-trans .xt-sub{font:600 13px var(--disp);letter-spacing:.32em;text-transform:uppercase}
+.x-trans .xt-bar{display:block;width:min(320px,40vw);height:4px;margin-top:14px;background:color-mix(in srgb,var(--xt-ink) 18%,transparent)}
+.x-trans .xt-bar i{display:block;height:100%;background:var(--xt-ink);transform-origin:left;transform:scaleX(0)}
+.x-trans .xt-hint{font:12px var(--mono);letter-spacing:.08em;opacity:.7}
+
+/* 输出管理侧边「实例」列表 */
+#of-insts .of-inst-head{font:600 10.5px var(--mono);letter-spacing:.14em;color:var(--text-faint);padding:6px 8px 2px}
+#of-insts .of-dot{width:7px;height:7px;flex:none;border-radius:50%;background:var(--text-faint);opacity:.45}
+#of-insts .of-dot[data-state="on"]{background:#3fb950;opacity:1}
+#of-insts .of-dot[data-state="sync"]{background:#3fb950;opacity:1;animation:of-pulse 1.2s ease-in-out infinite}
+#of-insts .of-dot[data-state="bad"]{background:#e5534b;opacity:1}
+@keyframes of-pulse{50%{opacity:.25}}
+
+/* 插件页「从本机上传」：只在仙宫云模式显示 */
+body:not(.x-mode) .x-cloud-only{display:none!important}
+/* 实验室没打开仙宫云：所有入口都不出现 */
+body:not(.x-lab) :is(#x-switch,#x-side,#x-quick,#x-queue,#x-queue-panel,#x-nav-progress,#x-prefs,#x-lora,.x-cloud-only){display:none!important}
+.ext-upload-row{gap:8px;align-items:center;margin-top:10px;flex-wrap:wrap}
+
+/* 顶栏「传输」按钮 + 传输队列面板 */
+#x-queue[hidden]{display:none!important}
+#x-queue[data-state="error"] .dot{background:#e5534b}
+#x-queue-panel{position:fixed;z-index:850;top:52px;right:14px;width:min(400px,calc(100vw - 28px));max-height:min(70vh,640px);
+  display:flex;flex-direction:column;padding:0;overflow:hidden;box-shadow:0 12px 32px rgba(0,0,0,.35)}
+#x-queue-panel[hidden]{display:none!important}
+#x-queue-panel .xq-title{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line,rgba(128,128,128,.25))}
+#x-queue-panel .xq-sub{flex:1;font-size:11px;color:var(--text-faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#x-queue-list{overflow:auto;padding:6px 12px 12px}
+#x-queue-list .xq-empty{padding:18px 4px;color:var(--text-faint);font-size:12px}
+#x-queue-list .xq-head{display:flex;justify-content:space-between;font:600 11px var(--mono);letter-spacing:.08em;color:var(--text-faint);padding:8px 0 4px}
+#x-queue-list .xq-head em{font-style:normal}
+#x-queue-list .xq-item{padding:7px 0;border-top:1px solid var(--line,rgba(128,128,128,.15))}
+#x-queue-list .xq-top{display:flex;align-items:center;gap:6px;min-width:0}
+#x-queue-list .xq-top b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;font-size:12.5px}
+#x-queue-list .xq-kind{flex:none;font:600 10px var(--mono);padding:1px 5px;border:1px solid currentColor;opacity:.7}
+#x-queue-list .xq-num{flex:none;font:11px var(--mono);color:var(--text-faint)}
+#x-queue-list .xq-bar{height:3px;margin:5px 0 3px;background:rgba(128,128,128,.2)}
+#x-queue-list .xq-bar i{display:block;height:100%;background:var(--yel,#fff200);transition:width .4s}
+#x-queue-list [data-state="done"] .xq-bar i{background:#3fb950}
+#x-queue-list [data-state="failed"] .xq-bar i,#x-queue-list [data-state="canceled"] .xq-bar i{background:#e5534b}
+#x-queue-list [data-state="failed"] .xq-meta{color:#e5534b}
+#x-queue-list .xq-meta{font-size:11px;color:var(--text-faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#x-queue-list .xq-acts{display:flex;gap:4px;margin-top:4px;justify-content:flex-end}
+#x-queue-list .xq-head{gap:8px}
+#x-queue-list .xq-head span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#x-queue-list .xq-head em{flex:none}
+#x-queue-list .xq-warn,#x-queue-list .xq-paused{font-size:11px;padding:6px 8px;margin:6px 0;background:rgba(229,83,75,.12);color:inherit;border-left:2px solid #e5534b}
+#x-queue-list .xq-head .btn{flex:none}
+.x-sync-path{min-width:0;overflow-wrap:anywhere;user-select:text}
+.x-edit-fields .x-sync-path{margin-top:4px;font-weight:600}
+/* 两个平台页面入口成对换行，不会单独掉一个到下一行 */
+.x-pages{display:inline-flex;gap:9px}.x-pages[hidden]{display:none}
+.ic-head .ic-cur{white-space:nowrap;flex:none}
