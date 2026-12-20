@@ -53,14 +53,29 @@
 
   App.toast = function (msg, kind, ms) {
     const box = $("#toasts");
-    const el = document.createElement("div");
+    const el = document.createElement("button");
+    el.type = "button";
+    el.title = "点击关闭提示";
     el.className = "toast" + (kind ? " " + kind : "");
     el.textContent = msg;
     box.appendChild(el);
-    setTimeout(() => {
+    const timer = setTimeout(() => {
+      el.disabled = true;
       el.classList.add("out");
       setTimeout(() => el.remove(), 350);
     }, ms || 3200);
+    el.addEventListener("click", (event) => {
+      event.stopPropagation();
+      clearTimeout(timer);
+      el.disabled = true; // 退场时立即让出鼠标，不影响后台任务
+      if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        el.remove();
+        return;
+      }
+      const exit = el.animate([{ opacity: 0, translate: "12px 0" }],
+        { duration: 150, easing: "ease-out", fill: "forwards" });
+      exit.onfinish = exit.oncancel = () => el.remove();
+    }, { once: true });
   };
 
   App.fmtBytes = function (n) {
@@ -542,7 +557,7 @@
     // 捕获阶段记录所有静态/动态按钮；只记按钮名称和位置，不读任何输入框的值。
     document.addEventListener("click", (e) => {
       const el = e.target.closest && e.target.closest("button,[role=button],input[type=button],input[type=submit]");
-      if (!el) return;
+      if (!el || el.closest("#toasts")) return; // 提示内容可能包含路径或错误详情
       const label = (el.innerText || el.value || el.title || el.dataset.act || "（无文字按钮）")
         .replace(/\s+/g, " ").trim().slice(0, 160);
       const id = el.id ? ` #${el.id}` : "";
