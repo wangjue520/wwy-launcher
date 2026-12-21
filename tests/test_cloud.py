@@ -638,7 +638,7 @@ class ForgeLaunchTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name).resolve()   # CI 的临时目录是 8.3 短路径（RUNNER~1），worker 会解析成长路径
         self.log = self.root / "wwy-launch.log"
         self.log.write_text("previous log")
         for name in ("launch.py", ".wwy-ready", "venv-wwy/bin/python", "extensions/ADetailer-Neo/preload.py"):
