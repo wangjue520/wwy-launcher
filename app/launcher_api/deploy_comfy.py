@@ -283,8 +283,8 @@ def _comfy_update_existing(self, target, git_exe, env, log, dcfg):
     try:
         import mirror_manager as mm
         candidates = mm.github_candidates(COMFY_REPO, dcfg, log)   # 有测速结果按实测速度排
-    except Exception:
-        pass
+    except Exception as e:
+        api_deploy._log_deploy_exception(log, "ComfyUI 更新镜像选择失败，继续使用官方地址", e)
     parent = os.path.dirname(os.path.abspath(target)) or "."
     fetched = False
     for u in candidates:
@@ -379,8 +379,8 @@ def _deploy_flow_comfy(self, target, use_portable):
             try:
                 import mirror_manager as mm
                 candidates = mm.github_candidates(COMFY_REPO, dcfg, log)   # 有测速结果按实测速度排
-            except Exception:
-                pass
+            except Exception as e:
+                api_deploy._log_deploy_exception(log, "ComfyUI 克隆镜像选择失败，继续使用官方地址", e)
             parent = os.path.dirname(os.path.abspath(target)) or "."
             for program, args in ((git_exe, ["init", target]),
                                   (git_exe, ["-C", target, "config", "remote.origin.fetch",
@@ -448,8 +448,8 @@ def _deploy_flow_comfy(self, target, use_portable):
             # 同步延迟/限速是国内依赖装不上的最常见原因，只试一个太脆
             pip_mirror_argsets = mm.pypi_argsets(dcfg, log)
             torch_indexes = [f"{b}/{torch_tag}" for b in mm.torch_bases(dcfg, log)]
-        except Exception:
-            pass
+        except Exception as e:
+            api_deploy._log_deploy_exception(log, "ComfyUI 依赖镜像选择失败，继续使用已有源", e)
 
         # ---- 4. torch（已装且 CUDA 可用就跳过；镜像失败自动换下一个源）----
         if amd_rocm.is_rocm(dcfg):
