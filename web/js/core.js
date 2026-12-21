@@ -180,6 +180,9 @@
     const max = maxLines || 800;
     let count = 0;
     return function (text) {
+      if (window.WWYI18N && window.WWYI18N.lang() !== "zh-CN" && /[\u3400-\u9fff]/.test(text)) {
+        text = String(text).split("\n").map((l) => { const t = window.WWYI18N.t(l); return t === l ? l : /^\s*/.exec(l)[0] + t; }).join("\n");
+      }
       const nearBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 40;
       el.textContent += (count ? "\n" : "") + text;
       count++;
@@ -690,6 +693,11 @@
     App.refreshCmdPreview(App.state.cmd_args);
     // 界面风格：后端配置为准，同步进 localStorage（开屏动画下次启动读它）
     if (window.WWYThemes) window.WWYThemes.apply(App.cfg.ui_theme || "auto", true);
+    // 界面语言同理：后端配置为准（预览地址带 ?lang= 时以地址为准）
+    if (window.WWYI18N && App.cfg.ui_language && App.cfg.ui_language !== "auto"
+        && !/[?&]lang=/.test(location.search) && App.cfg.ui_language !== window.WWYI18N.lang()) {
+      window.WWYI18N.set(App.cfg.ui_language);
+    }
 
     // 初始化各页面模块
     for (const [name, mod] of Object.entries(App.pages)) {

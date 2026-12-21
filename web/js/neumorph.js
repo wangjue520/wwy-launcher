@@ -21,6 +21,11 @@
 
   function isNeu(t) { return !!t && /^neu-/.test(t.id); }
 
+  // 界面语言：这几个计数拆成数字鼓后，i18n.js 认不出原文，切换语言也还原不了。所以开着
+  // 数字鼓时元素标 data-i18n-skip，_nmSrc 记业务代码写进来的简体原文，显示时自己翻
+  function tr(s) { return window.WWYI18N ? WWYI18N.t(s) : s; }
+  function srcOf(el) { return window.WWYI18N ? WWYI18N.source(el) : el.textContent; }
+
   // 文字切成「数字串 / 其它」两类片段
   function runs(text) { return text.match(/\d+|\D+/g) || []; }
   function nums(text) { return (text.match(/\d+/g) || []); }
@@ -75,7 +80,8 @@
     seen.forEach(function (el) {
       // 业务代码写进来的是纯文字；自己渲染出来的数字鼓不算新内容
       if (el.querySelector(".nm-num") && el.getAttribute("aria-label") === el._nmText) return;
-      render(el, el.textContent);
+      el._nmSrc = el.textContent;
+      render(el, tr(el._nmSrc));
     });
     obs.takeRecords();
     busy = false;
@@ -88,7 +94,10 @@
     ROLL.forEach(function (sel) {
       var el = document.querySelector(sel);
       if (!el) return;
-      el._nmRoll = true; el._nmText = el.textContent;     // 现有内容不滚，下次变化才滚
+      el._nmSrc = srcOf(el);
+      el.setAttribute("data-i18n-skip", "");
+      el._nmRoll = true; el._nmText = tr(el._nmSrc);      // 现有内容不滚，下次变化才滚
+      if (el.textContent !== el._nmText) el.textContent = el._nmText;
       obs.observe(el, { childList: true, characterData: true, subtree: true });
     });
   }
@@ -101,12 +110,26 @@
       var el = document.querySelector(sel);
       if (!el || !el._nmRoll) return;
       el._nmRoll = false;
-      if (el._nmText != null) el.textContent = el._nmText;   // 换回纯文字
+      el.removeAttribute("data-i18n-skip");
+      // 换回纯文字：写简体原文，i18n.js 按当前语言再翻
+      if (el._nmSrc != null) el.textContent = el._nmSrc;
+      else if (el._nmText != null) el.textContent = el._nmText;
       el.removeAttribute("aria-label");
     });
   }
 
   function sync(t) { if (isNeu(t)) start(); else stop(); }
+  // 切换界面语言：按新语言重画（数字没变，不会滚）
+  window.addEventListener("wwy-lang", function () {
+    if (!on) return;
+    busy = true;
+    ROLL.forEach(function (sel) {
+      var el = document.querySelector(sel);
+      if (el && el._nmRoll && el._nmSrc != null) render(el, tr(el._nmSrc));
+    });
+    if (obs) obs.takeRecords();
+    busy = false;
+  });
   window.addEventListener("wwy-theme", function (e) { sync(e.detail); });
 
   /* ---------- 音效（Web Audio 现场合成，不带音频文件） ----------

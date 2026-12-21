@@ -128,6 +128,10 @@ DEFAULT_CONFIG = {
     # 界面风格（web/js/themes.js 的注册表，含开屏变体）。"auto" = 还没选过：
     # 首次启动时按系统的深 / 浅色模式定成 terminal-dark / terminal（见 resolve_ui_theme）
     "ui_theme": "auto",
+    # 界面语言：zh-CN（原文）/ zh-TW / en / ja。"auto" = 还没定过：首次启动按 Windows 界面语言定好并存盘
+    # （见 resolve_ui_language）；ui_language_source 记来源：system = 自动判断的，user = 用户在设置里选的
+    "ui_language": "auto",
+    "ui_language_source": "",
     # 共享模型库
     "model_library_enabled": False,
     "model_library_path": "",
@@ -468,6 +472,7 @@ def load_config():
     project_active(cfg)
     adapt_to_machine(cfg, loaded)
     resolve_ui_theme(cfg)
+    resolve_ui_language(cfg)
     # 报错诊断的 AI 设置和 LoRA 训练器同步（训练器里填过 Key 的，这里直接能用）
     import ai_api_sync
     ai_api_sync.sync(cfg, local_mtime=os.path.getmtime(CONFIG_PATH) if loaded else 0)
@@ -518,6 +523,77 @@ def resolve_ui_theme(cfg):
         save_config(cfg)
     except OSError:
         pass   # 存不下来也照常用这次判断的结果；下次启动会再判断一遍
+    return True
+
+
+# ============================================================
+# 界面语言：首次启动跟随 Windows 界面语言
+# ============================================================
+UI_LANGUAGES = ("zh-CN", "zh-TW", "en", "ja")
+
+
+def lang_from_locale(code):
+    """系统语言代码（zh-CN / zh_TW / ja-JP / en-US / zh-Hant-HK …）→ 支持的四种界面语言之一。
+    规则和前端 web/js/i18n.js 的 pick() 一致：zh-CN / zh-SG / zh-Hans → 简体；其余 zh-*（TW / HK / MO / Hant）→ 繁體；
+    ja → 日本語；其他一律 English。空值返回 ""。"""
+    c = str(code or "").strip().replace("_", "-").lower()
+    if not c:
+        return ""
+    if c in ("zh", "zh-cn", "zh-sg", "zh-hans") or c.startswith(("zh-hans-", "zh-cn-", "zh-sg-")):
+        return "zh-CN"
+    if c.startswith("zh-"):
+        return "zh-TW"
+    if c == "ja" or c.startswith("ja-"):
+        return "ja"
+    return "en"
+
+
+def system_ui_locale():
+    """Windows 的界面显示语言（设置 → 时间和语言 → Windows 显示语言），如 "zh-CN" / "ja-JP"。读不到返回 ""。"""
+    try:
+        if os.name != "nt":
+            import locale
+            return (locale.getlocale()[0] or "").replace("_", "-")
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        langid = k32.GetUserDefaultUILanguage()
+        buf = ctypes.create_unicode_buffer(85)
+        if k32.LCIDToLocaleName(langid, buf, 85, 0):
+            return buf.value
+        import locale
+        return (locale.windows_locale.get(langid) or "").replace("_", "-")
+    except Exception:
+        return ""
+
+
+def resolve_ui_language(cfg):
+    """首次启动（ui_language 还是 "auto" / 没有这一项 / 不认识的值）时按 Windows 界面语言定好并存盘。
+
+    配置是从别的电脑带过来的（换电脑 / 整合包分发到别人电脑），而且语言不是这台电脑上
+    的人自己选的：也重新按这台电脑的系统语言判断一次——语言是坐在电脑前的人的偏好，
+    不该跟着整合包走。只判断这一次，之后以用户在设置里的选择为准（ui_language_source = "user"）。
+    """
+    cur = str(cfg.get("ui_language") or "").strip()
+    moved = bool(cfg.get("_new_machine") or cfg.get("_dist_moved"))
+    first = cur not in UI_LANGUAGES or (moved and cfg.get("ui_language_source") != "user")
+    if not first:
+        return False
+    want = lang_from_locale(system_ui_locale()) or "zh-CN"
+    cfg["ui_language"] = want
+    cfg["ui_language_source"] = "system"
+    try:
+        save_config(cfg)
+    except OSError:
+        pass   # 存不下来也照常用这次判断的结果；下次启动会再判断一遍
+    return True
+
+
+def set_ui_language(cfg, lang):
+    """用户在设置里选了语言：记下来源，之后不再自动改。不认识的值返回 False（不改）。"""
+    if lang not in UI_LANGUAGES:
+        return False
+    cfg["ui_language"] = lang
+    cfg["ui_language_source"] = "user"
     return True
 
 
@@ -701,15 +777,17 @@ def adapt_to_machine(cfg, loaded):
 
 
 def write_theme_file(cfg):
-    """把界面风格写成 web/js/current_theme.js。
+    """把界面风格和界面语言写成 web/js/current_theme.js。
 
     开屏动画在后端应答之前就要知道用哪套风格，而 pywebview 每次启动的端口
     都随机，localStorage 按 origin（含端口）隔离、跨启动根本拿不到——所以
     风格走磁盘文件。每次保存配置和启动时都重写，ZIP 覆盖更新也冲不掉。
     """
     theme = str(cfg.get("ui_theme") or "auto")   # "auto" 由前端按 prefers-color-scheme 兜底
+    lang = str(cfg.get("ui_language") or "auto")  # 界面语言同理：开屏和界面的文字要在后端应答前就翻好
     content = ("/* 由启动器按当前配置自动生成，请勿手改（改了也会被覆盖） */\n"
-               f"window.WWY_THEME_ID = {json.dumps(theme)};\n")
+               f"window.WWY_THEME_ID = {json.dumps(theme)};\n"
+               f"window.WWY_LANG = {json.dumps(lang)};\n")
     path = os.path.join(os.path.dirname(CONFIG_PATH), "web", "js", "current_theme.js")
     try:
         if os.path.isfile(path):

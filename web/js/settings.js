@@ -719,6 +719,27 @@
         });
       }
 
+      // 界面语言：选项是各语言自己的名字（不翻译）；切换立即生效，保存走 update_config
+      // （后端记下「用户选的」，以后不再按系统语言自动改）
+      const langSel = $("#s-ui-lang");
+      if (window.WWYI18N && langSel) {
+        langSel.innerHTML = "";
+        window.WWYI18N.langs().forEach((l) => {
+          const o = document.createElement("option");
+          o.value = l.id;
+          o.textContent = l.label;
+          langSel.appendChild(o);
+        });
+        langSel.value = window.WWYI18N.lang();
+        langSel.addEventListener("change", async () => {
+          const lang = langSel.value;
+          window.WWYI18N.set(lang);
+          App.cfg.ui_language = lang;
+          try { await App.api.update_config({ ui_language: lang }); } catch (e) { /* 存不上也先用着 */ }
+        });
+        window.WWYI18N.onChange((lang) => { langSel.value = lang; });
+      }
+
       Updater.init(state);
       initActivityLog();
 

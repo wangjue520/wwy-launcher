@@ -307,8 +307,9 @@ def main():
     except Exception:
         pass
     geo = _initial_geometry()
+    import ui_i18n
     window = webview.create_window(
-        "WWY 启动器",
+        ui_i18n.tr("WWY 启动器", ui_i18n.lang_of(api.cfg)),
         os.path.join(APP_DIR, "web", "index.html"),
         js_api=api,
         background_color="#16171c",
