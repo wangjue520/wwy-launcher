@@ -273,7 +273,7 @@ def _api_civitai_browser_open(self, url=None):
         st["session"] = session
         try:
             import proxy_manager as pm
-            proxy = pm.current(self.cfg)
+            proxy = pm.effective(self.cfg)      # 手填的，或自动检测到的梯子
         except Exception:
             proxy = ""
         try:

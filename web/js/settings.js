@@ -306,9 +306,19 @@
     try {
       const r = await App.api.proxy_get();
       $("#s-proxy-on").checked = !!r.enabled;
+      $("#s-proxy-auto").checked = r.auto !== false;
       $("#s-proxy-url").value = r.url || "";
-      proxyStatus(r.status, r.enabled ? "ok" : "");
+      proxyStatus(r.status, r.using ? "ok" : "");
     } catch (e) { proxyStatus("读取代理设置失败：" + e.message, "bad"); }
+  }
+
+  async function saveProxyAuto() {
+    const on = $("#s-proxy-auto").checked;
+    try {
+      const r = await App.api.proxy_auto_set(on);
+      if (r && r.ok === false) { proxyStatus(r.error, "bad"); return; }
+      proxyStatus(r.status, "");       // 检测结果稍后走 settings/proxy_status 事件
+    } catch (e) { proxyStatus("保存失败：" + e.message, "bad"); }
   }
 
   async function saveProxy() {
@@ -317,7 +327,7 @@
       const r = await App.api.proxy_set(on, $("#s-proxy-url").value);
       if (r && r.ok === false) { proxyStatus(r.error, "bad"); return; }
       if (r.url) $("#s-proxy-url").value = r.url;
-      proxyStatus(r.status, on ? "ok" : "");
+      proxyStatus(r.status, r.using ? "ok" : "");
       App.toast(on ? "代理已开启。已经在运行的 WebUI / ComfyUI 重启后生效" : "代理已关闭", "ok");
     } catch (e) { proxyStatus("保存失败：" + e.message, "bad"); }
   }
@@ -676,6 +686,11 @@
       loadProxy();
       $("#s-proxy-save").addEventListener("click", saveProxy);
       $("#s-proxy-on").addEventListener("change", saveProxy);
+      $("#s-proxy-auto").addEventListener("change", saveProxyAuto);
+      App.on("settings", "proxy_status", (e) => {
+        $("#s-proxy-auto").checked = e.auto !== false;
+        proxyStatus(e.status, e.using ? "ok" : "");
+      });
       $("#s-proxy-test").addEventListener("click", testProxy);
 
       App.on("settings", "mirror_status", (e) => {

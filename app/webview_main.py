@@ -297,6 +297,10 @@ def main():
     _unblock_dotnet_dlls()
     api = LauncherApi()
     cm.write_theme_file(api.cfg)   # 开屏动画在后端应答前就要读风格文件
+    try:   # 没手填代理时找一下本机在运行的梯子（后台线程，要联网实测，不挡界面）
+        api.proxy_autodetect()
+    except Exception as e:
+        print(f"[网络] 启动自动检测梯子失败: {type(e).__name__}: {e}", flush=True)
     try:   # 匿名使用计数（只下载 Release 里的小文件，见 usage_ping）
         import usage_ping
         usage_ping.start_background(api.cfg)

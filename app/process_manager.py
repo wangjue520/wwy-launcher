@@ -788,10 +788,11 @@ class InstanceRunner:
 
         try:
             import proxy_manager as pm
-            purl = pm.current(self.api.cfg)
+            purl = pm.effective(self.api.cfg)
             if purl:
                 # 环境变量已经在启动器进程里设好了，子进程自动继承，这里只提示一下
-                log(f"[启动器] 网络代理已开启：HTTP_PROXY / HTTPS_PROXY = {purl}（本机地址不走代理）\n")
+                how = "网络代理已开启" if pm.current(self.api.cfg) else "已自动用上本机的梯子"
+                log(f"[启动器] {how}：HTTP_PROXY / HTTPS_PROXY = {purl}（本机地址不走代理）\n")
         except Exception:
             pass
 

@@ -444,6 +444,10 @@
             <input type="checkbox" id="s-proxy-on"><i></i>
             <span>使用代理（WD14 下模型、插件、pip 和启动的 WebUI / ComfyUI 都走它）</span>
           </label>
+          <label class="chk-row">
+            <input type="checkbox" id="s-proxy-auto" checked><i></i>
+            <span>没填代理时，自动检测本机正在运行的梯子并使用（推荐）</span>
+          </label>
           <div class="form-grid">
             <label>代理地址</label>
             <input type="text" id="s-proxy-url" placeholder="填端口就行，例如 7890（Clash）或 10809（v2rayN），也可以填 http://127.0.0.1:7890">
@@ -454,7 +458,7 @@
             <button class="btn" id="s-proxy-test">测试连接</button>
           </div>
           <div class="hint" id="s-proxy-result" hidden></div>
-          <div class="hint">开着代理软件、浏览器能上 HuggingFace，但 WD14 还是下不了模型？多半是代理软件没开 TUN/增强模式，命令行程序不走它。在这里填上代理软件的 HTTP 端口即可，效果等同于在 ComfyUI 启动脚本里写 <code>set HTTPS_PROXY=http://127.0.0.1:7890</code>。启动器马上生效；已经在运行的 WebUI / ComfyUI 要重启一次才会用上。</div>
+          <div class="hint">开着代理软件、浏览器能上 HuggingFace，但 WD14 还是下不了模型？多半是代理软件没开 TUN/增强模式，命令行程序不走它。开着「自动检测」时不用管端口：启动器会找 Windows 系统代理和 Clash / v2rayN / NekoBox 等梯子监听的端口，确认真能通过它打开 GitHub 才用，梯子关了会自动改回直连；启动时、点「重新检测网络环境」时各查一次。想固定用某个端口，就勾「使用代理」手填，手填的优先，效果等同于在 ComfyUI 启动脚本里写 <code>set HTTPS_PROXY=http://127.0.0.1:7890</code>。启动器马上生效；已经在运行的 WebUI / ComfyUI 要重启一次才会用上。</div>
         </div>
 
         <div class="card" id="activity-settings-card">

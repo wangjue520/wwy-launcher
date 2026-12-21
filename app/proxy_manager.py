@@ -11,6 +11,12 @@ set HTTPS_PROXY=http://127.0.0.1:7890。
 （HTTP_PROXY / HTTPS_PROXY / NO_PROXY）。启动器自己的联网（requests）、
 git / pip 子进程、启动的 WebUI / ComfyUI 都是从这份环境派生的，一处设置全部生效。
 
+自动检测（proxy_auto，默认开）：没手填代理时，启动器自己找本机正在运行的梯子
+（Windows 系统代理、按进程名认出的梯子监听的端口、常见梯子的默认端口），实测能通过它
+打开 GitHub 才用，效果和手填一样——用户不用知道自己的梯子是哪个端口。手填的优先；
+系统环境变量里本来就设了 HTTPS_PROXY 的不动它。梯子后来关了：起子进程前会复查端口
+（ensure_auto_alive），不在了就撤掉，不会把一个死端口传给 pip / git。
+
 NO_PROXY 一定要带上本机地址：WebUI 的 gradio 启动时会请求
 http://127.0.0.1:7860/ 自检，走了代理会报 502 起不来；启动器探测端口同理。
 这里没开代理也一样要带：httpx 在环境变量里找不到代理时会读 Windows 注册表的
@@ -21,6 +27,7 @@ http://127.0.0.1:7860/ 自检，走了代理会报 502 起不来；启动器探�
 """
 import os
 import re
+import threading
 import time
 
 import requests
@@ -40,6 +47,12 @@ TEST_TARGETS = [
 # 用户可能本来就在系统里设了 HTTP_PROXY
 _orig = None
 _active = ""    # 当前生效的启动器代理地址，net_guard 拿来判断坏代理是从哪来的
+
+# 自动检测到的梯子。state：""（还没检测）/ found / none / env（系统环境变量里已有代理，不动）
+_auto = {"url": "", "label": "", "state": "", "ts": 0.0}
+_auto_lock = threading.Lock()
+_alive_checked = 0.0
+AUTO_VERIFY_URL = "https://github.com/"
 
 
 def normalize(text):
@@ -116,11 +129,150 @@ def active_url():
     return _active
 
 
+def auto_enabled(cfg):
+    """手填的代理没开、且没关自动检测"""
+    return not cfg.get("proxy_enabled") and bool(cfg.get("proxy_auto", True))
+
+
+def auto_state():
+    with _auto_lock:
+        return dict(_auto)
+
+
+def effective(cfg):
+    """现在该用的代理地址：手填的优先，其次自动检测到的梯子；都没有为空串"""
+    url = current(cfg)
+    if url:
+        return url
+    if auto_enabled(cfg):
+        with _auto_lock:
+            return _auto["url"]
+    return ""
+
+
+def _orig_env_proxy():
+    _snapshot()
+    for k in _PROXY_KEYS:
+        if (_orig.get(k) or "").strip():
+            return _orig[k].strip()
+    return ""
+
+
+def _verify(url, timeout=6):
+    """真的通过这个代理打开一次 GitHub。只发 CONNECT 不够：Clash 这类会先回 200 再去连上游，
+    节点不通也会「探测成功」。"""
+    try:
+        r = requests.get(AUTO_VERIFY_URL, proxies={"http": url, "https": url}, timeout=timeout, stream=True,
+                         headers={"User-Agent": "forge-launcher-proxy-test/1.0"})
+        r.close()
+        return r.status_code < 500
+    except requests.RequestException:
+        return False
+
+
+def _auto_candidates():
+    """[(代理地址, 说明)]：系统代理 → 正在运行的梯子进程的端口 → 正在监听的常见梯子端口"""
+    import net_guard as ng
+    out, seen = [], set()
+
+    def add(p, label):
+        p = ng._norm_proxy(p)
+        if p and p not in seen and p.startswith("http://"):
+            seen.add(p)
+            out.append((p, label))
+
+    add(ng._registry_proxy(), "Windows 系统代理")
+    ladders, listening = ng._scan()
+    for port, name in ladders:
+        add(f"http://127.0.0.1:{port}", name)
+    for port, label in ng.KNOWN_PORTS:
+        # 查不到监听端口（netstat 用不了）时不挨个试常见端口：连一个没开的本机端口要两秒
+        if listening is not None and port in listening:
+            add(f"http://127.0.0.1:{port}", label)
+    return out
+
+
+def detect_local():
+    """找一个本机能用的梯子。返回 (代理地址, 说明)，没有返回 ("", "")。几百毫秒到十几秒。"""
+    import net_guard as ng
+    for p, label in _auto_candidates():
+        host, _port = ng._host_port(p)
+        local = host in ("localhost", "127.0.0.1", "::1") or host.startswith("127.")
+        ok, _why = ng.probe(p, "github.com", 443, timeout=2.0, connect_timeout=0.5 if local else None)
+        if ok and _verify(p):
+            return p, label
+    return "", ""
+
+
+def refresh_auto(cfg, log=None):
+    """重新检测本机的梯子并让它生效（或撤掉）。返回 auto_state()，多一项 changed。
+    在后台线程里调（要联网实测）；手填代理开着、或关了自动检测时什么都不测。"""
+    global _alive_checked
+    before = _active            # 现在实际生效的（不能现算：刚把开关关掉时现算出来已经是空的了）
+    if not auto_enabled(cfg):
+        new = {"url": "", "label": "", "state": ""}
+    elif _orig_env_proxy():
+        new = {"url": "", "label": "", "state": "env"}
+    else:
+        try:
+            import net_guard as ng
+            ng.reset()                  # 端口扫描有 30 秒缓存，用户刚开 / 刚关梯子时要看最新的
+            url, label = detect_local()
+        except Exception as e:
+            if log:
+                log(f"[网络] 自动检测梯子出错: {type(e).__name__}: {e}")
+            url, label = "", ""
+        new = {"url": url, "label": label, "state": "found" if url else "none"}
+    with _auto_lock:
+        _auto.update(new, ts=time.time())
+    _alive_checked = time.monotonic()
+    after = effective(cfg)
+    changed = after != before
+    if after != _active:
+        apply(cfg)
+    if log and changed:
+        if after and new["state"] == "found":
+            log(f"[网络] 检测到本机的梯子：{new['label']}（{after}），pip / git / 下载 / 之后启动的 WebUI、ComfyUI 都走它")
+        elif not after:
+            log("[网络] 之前自动用上的梯子已经不在了，改回直连（国内镜像照常生效）")
+    st = auto_state()
+    st["changed"] = changed
+    return st
+
+
+def ensure_auto_alive(cfg, log=None):
+    """起子进程（pip / git / WebUI / ComfyUI）之前调：自动用上的梯子端口还在不在。
+    不在了就撤掉，否则子进程拿到一个死端口，所有联网都报 ProxyError。每 20 秒最多查一次，
+    查的是本机监听端口（一次 netstat），不联网。返回现在生效的代理地址。"""
+    global _alive_checked
+    with _auto_lock:
+        url = _auto["url"]
+    if not url or not auto_enabled(cfg) or time.monotonic() - _alive_checked < 20:
+        return effective(cfg)
+    _alive_checked = time.monotonic()
+    try:
+        import net_guard as ng
+        host, port = ng._host_port(url)
+        if not (host in ("localhost", "127.0.0.1", "::1") or host.startswith("127.")):
+            return effective(cfg)       # 不是本机的代理（局域网里的旁路由等），查不了监听端口
+        listening = ng._scan()[1]
+    except Exception:
+        return effective(cfg)
+    if listening is None or port in listening:
+        return effective(cfg)
+    with _auto_lock:
+        _auto.update(url="", label="", state="none", ts=time.time())
+    apply(cfg)
+    if log:
+        log(f"[网络] 之前自动用上的梯子（{url}）已经关了，改回直连")
+    return ""
+
+
 def apply(cfg):
     """按配置设置/恢复本进程的代理环境变量。返回生效的代理地址（没开为空串）"""
     global _active
     _snapshot()
-    url = current(cfg)
+    url = effective(cfg)
     _active = url
     # 先恢复原样（Windows 环境变量名不区分大小写，大小写两套其实是同一个变量）
     for k, v in _orig.items():
@@ -146,7 +298,16 @@ def describe(cfg):
     url = current(cfg)
     if url:
         return f"已开启：所有联网走 {url}（本机地址不走代理）"
-    return "未开启：按系统网络直连（加速镜像照常生效）"
+    if not auto_enabled(cfg):
+        return "未开启：按系统网络直连（加速镜像照常生效）"
+    st = auto_state()
+    if st["state"] == "found":
+        return f"自动：检测到 {st['label']}，所有联网走 {st['url']}（本机地址不走代理）"
+    if st["state"] == "env":
+        return f"自动：系统环境变量里已经设了代理（{_orig_env_proxy()}），沿用它"
+    if st["state"] == "none":
+        return "自动：没检测到本机在运行的梯子，按系统网络直连（加速镜像照常生效）"
+    return "自动：正在检测本机的梯子…"
 
 
 def test(url, timeout=8):
