@@ -2,20 +2,24 @@
 """
 匿名使用计数：借 GitHub Release 的下载次数数用户，不用自己的服务器。
 
-仓库里有个 tag 为 usage-ping 的 Release，挂两个几字节的小文件：
+仓库里有个 tag 为 usage-ping 的 Release，挂一些几字节的小文件：
 - user.txt   每台电脑第一次打开启动器时下载一次 → 下载次数 ≈ 用户数
 - update.txt 每台电脑每升到一个新版本，第一次打开时下载一次 → 下载次数 ≈ 更新人次
+- week-2026-W52.txt   每台电脑在这一周里第一次打开时下载一次 → 下载次数 ≈ 这一周的周活
+- month-2026-12.txt   每台电脑在这个月里第一次打开时下载一次 → 下载次数 ≈ 这个月的月活
+  周、月的文件要提前传好（python tools/usage_stats.py --prepare），没传的那一期下不到、就不计。
 
 记号存在 %APPDATA%\\WWY\\launcher_usage.json（不在启动器目录里），所以同一台电脑上解压了几份
 启动器、删了重装，都只算一个人；同一个版本重复打开不会重复计。下载失败不记号，下次打开再试。
 
-除了下载这两个文件，什么都不发：没有编号、没有路径、没有配置。GitHub 能看到的只有「有人下载了一次」。
+除了下载这些文件，什么都不发：没有编号、没有路径、没有配置。GitHub 能看到的只有「有人下载了一次」。
 配置里 usage_ping 设成 false 就完全关掉。查看次数：python tools/usage_stats.py
 """
 import json
 import os
 import threading
 import time
+from datetime import datetime, timezone
 
 import requests
 
@@ -24,6 +28,23 @@ TAG = "usage-ping"
 USER_URL = f"https://github.com/{REPO}/releases/download/{TAG}/user.txt"
 UPDATE_URL = f"https://github.com/{REPO}/releases/download/{TAG}/update.txt"
 STARTUP_DELAY = 30   # 秒；别和开屏、检查更新抢网
+RECHECK = 3 * 3600   # 秒；启动器一直开着不关的，隔这么久看一眼是不是换周 / 换月了
+
+
+def period_keys(now=None):
+    """当前是哪一周、哪个月：('2026-W52', '2026-12')。
+
+    按 UTC 算，所有电脑在同一时刻换周 / 换月（北京时间周一早上 8 点、每月 1 号早上 8 点）；
+    周用 ISO 周（周一开头，跨年那周归到占四天以上的那一年）。
+    """
+    d = now or datetime.now(timezone.utc)
+    year, week, _ = d.isocalendar()
+    return f"{year}-W{week:02d}", f"{d.year}-{d.month:02d}"
+
+
+def active_url(kind, key):
+    """kind：'week' / 'month'"""
+    return f"https://github.com/{REPO}/releases/download/{TAG}/{kind}-{key}.txt"
 
 
 def _marker_path():
@@ -122,8 +143,8 @@ def _current_version(cfg):
 
 
 def ping(cfg, marker=None):
-    """同步执行一次计数。返回本次实际计上的 {"user": bool, "update": bool}"""
-    done = {"user": False, "update": False}
+    """同步执行一次计数。返回本次实际计上的 {"user": bool, "update": bool, "week": bool, "month": bool}"""
+    done = {"user": False, "update": False, "week": False, "month": False}
     if (cfg or {}).get("usage_ping") is False:
         return done
     path = marker or _marker_path()
@@ -149,7 +170,18 @@ def ping(cfg, marker=None):
                 data["version"] = version
                 done["update"] = True
 
-        if done["user"] or done["update"]:
+        if data.get("user_counted"):
+            # 周活 / 月活：这一周（这个月）还没计过就计一次。还没算进用户数的（上面没连上）先不计
+            pending = [(kind, key) for kind, key in zip(("week", "month"), period_keys())
+                       if data.get(kind) != key]
+            if pending and not done["user"] and not done["update"] and not _save(path, data):
+                return done                    # 记号写不进去就不计，不然每次打开都会再计一遍
+            for kind, key in pending:
+                if _hit(active_url(kind, key), cfg):
+                    data[kind] = key
+                    done[kind] = True
+
+        if any(done.values()):
             _save(path, data)
         return done
     finally:
@@ -159,14 +191,19 @@ def ping(cfg, marker=None):
             pass
 
 
-def start_background(cfg, delay=STARTUP_DELAY):
-    """启动器打开后在后台跑一次，失败不打扰用户"""
+def start_background(cfg, delay=STARTUP_DELAY, recheck=RECHECK):
+    """启动器打开后在后台跑一次，之后隔一阵再看一眼（一直开着的启动器跨周 / 跨月也算活跃）。
+    没有要计的就不联网；失败不打扰用户"""
     def run():
         time.sleep(delay)
-        try:
-            ping(cfg)
-        except Exception:
-            pass
+        while True:
+            try:
+                ping(cfg)
+            except Exception:
+                pass
+            if not recheck:
+                return
+            time.sleep(recheck)
     t = threading.Thread(target=run, daemon=True, name="usage-ping")
     t.start()
     return t
