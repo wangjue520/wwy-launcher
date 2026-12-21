@@ -12,17 +12,23 @@ model_catalog.py — 模型下载页「常用模型一键下载」的目录和�
   - option_issue：某个精度在这台电脑 / 这个实例上能不能用（50 系专用、要装 GGUF 插件…）
   - pick_defaults：按显存、内存、显卡架构给每个组件挑默认精度
   - existing_file / partial_size：判断「已经下过」「下了一半会续传」
-  - source_urls：一个文件的下载地址（HF 镜像 / 官方 / Civitai，按网络环境排先后）
+  - source_urls：一个文件的下载地址（HF 镜像 / 魔搭 / 官方 / Civitai，按网络环境排先后）
+  - fast_sources / fetch_modelscope_tree：分段下载用的线路（能按字节范围下的：HF 镜像、魔搭、HF 官方）
 """
 
 import json
 import os
 from urllib.parse import quote
 
+import requests
+
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 CATALOG_FILE = os.path.join(APP_DIR, "model_catalog.json")
 
 HF = "https://huggingface.co"
+# 魔搭：大部分 HF 仓库在魔搭上有同名镜像（文件和 sha256 一样），国内通常比 hf-mirror 快
+MODELSCOPE = "https://www.modelscope.cn"
+MODELSCOPE_TREE = MODELSCOPE + "/api/v1/models/{repo}/repo/files?Recursive=true"
 CIVITAI_DOWNLOAD = "https://civitai.com/api/download/models/{vid}"
 
 # 同名文件大小差在这个范围内算「同一个模型」：同一份权重被不同人重新打包时，
@@ -257,20 +263,69 @@ def existing_file(dirs, filename, size=None, tolerance=SIZE_TOLERANCE):
 
 
 def partial_size(dest_dir, filename):
+    import fast_download
+    return fast_download.partial_bytes(os.path.join(dest_dir, filename) + ".part")
+
+
+def fetch_modelscope_tree(repo, timeout=15):
+    """魔搭上同名仓库的文件列表 → {路径: (大小, sha256)}；没有这个仓库 / 连不上返回 None"""
     try:
-        return os.path.getsize(os.path.join(dest_dir, filename) + ".part")
-    except OSError:
-        return 0
+        r = requests.get(MODELSCOPE_TREE.format(repo=repo), timeout=timeout,
+                         headers={"User-Agent": "WWY-Launcher/1.0"})
+        if r.status_code != 200:
+            return None
+        files = ((r.json() or {}).get("Data") or {}).get("Files") or []
+    except (requests.RequestException, ValueError, AttributeError):
+        return None
+    return {f["Path"]: (int(f.get("Size") or 0), (f.get("Sha256") or "").lower() or None)
+            for f in files if f.get("Type") == "blob" and f.get("Path")}
+
+
+def modelscope_ok(tree, path, size=None, sha=None):
+    """魔搭上这个文件和 HF 上的是不是同一个：sha256 一致（没有 sha 时比大小）"""
+    got = (tree or {}).get(path)
+    if not got:
+        return False
+    m_size, m_sha = got
+    if sha and m_sha:
+        return m_sha == sha.lower()
+    return bool(size) and m_size == size
+
+
+def modelscope_url(repo, path):
+    return f"{MODELSCOPE}/models/{repo}/resolve/master/{quote(path, safe='/')}"
+
+
+def _label(base):
+    host = base.split("//", 1)[-1]
+    return {"hf-mirror.com": "HF 镜像", "huggingface.co": "HF 官方"}.get(host, host)
+
+
+def fast_sources(opt, hf_bases, ms_files=()):
+    """
+    分段下载用的线路：[(显示名, 地址)]。HF 镜像、HF 官方 + 魔搭上核对过是同一个文件的（ms_files 里的 (仓库, 路径)）。
+    Civitai 的下载地址是一次性的签名链接，不放进来（它走单线程）。
+    """
+    out = []
+    for s in opt.get("src") or []:
+        if not s.get("hf"):
+            continue
+        path = quote(s["path"], safe="/")
+        for base in hf_bases:
+            out.append((_label(base), f"{base}/{s['hf']}/resolve/main/{path}"))
+        if (s["hf"], s["path"]) in ms_files:
+            out.append(("魔搭", modelscope_url(s["hf"], s["path"])))
+    return out
 
 
 def hf_sources(opt):
     return [s for s in opt.get("src") or [] if s.get("hf")]
 
 
-def source_urls(opt, hf_bases, use_mirror=False):
+def source_urls(opt, hf_bases, use_mirror=False, ms_files=()):
     """
-    [(显示名, 地址, 是否 Civitai)]，按顺序试，前一个出错就换下一个接着续传。
-    国内网络：HF 镜像 → HF 官方 → Civitai；其他：HF 官方 → Civitai → HF 镜像。
+    [(显示名, 地址, 是否 Civitai)]，按顺序试，前一个出错就换下一个接着续传（分段下载不成时的退路）。
+    国内网络：HF 镜像 → 魔搭 → HF 官方 → Civitai；其他：HF 官方 → Civitai → HF 镜像 → 魔搭。
     同一个文件在不同线路上的内容一样（sha256 在生成目录时核对过），换线路续传没问题。
     """
     hf_urls, civ_urls = [], []
@@ -279,6 +334,9 @@ def source_urls(opt, hf_bases, use_mirror=False):
             path = quote(s["path"], safe="/")
             for base in hf_bases:
                 hf_urls.append((base.split("//", 1)[-1], f"{base}/{s['hf']}/resolve/main/{path}", False))
+            if (s["hf"], s["path"]) in ms_files:
+                hf_urls.insert(1 if use_mirror else len(hf_urls),
+                               ("modelscope.cn", modelscope_url(s["hf"], s["path"]), False))
         elif s.get("civitai"):
             civ_urls.append(("civitai.com", CIVITAI_DOWNLOAD.format(vid=int(s["civitai"])), True))
     if use_mirror or not hf_urls:
