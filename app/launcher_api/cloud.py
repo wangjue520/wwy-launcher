@@ -1208,7 +1208,7 @@ class Session:
         if op == "install_addon":
             return files.addon(req["path"], req["addon"])
         if op == "model_index":
-            result = files.call("list", dir=files.directory("models"), ext=cf.MODEL, limit=5000)
+            result = files.call("list", dir=files.directory("models"), ext=cf.MODEL, limit=5000, links=True)
             return {"entries": result["files"], "directory": files.directory("models"),
                     "key":str(self.home/"models"/iid)}
         if op in ("model_detail","model_words","model_hash"):

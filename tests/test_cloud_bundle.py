@@ -230,5 +230,40 @@ class ImageKindTests(Offline):
         self.assertEqual(self.s.public_images()[0]["hint"], "comfy")
 
 
+class SymlinkModelTests(unittest.TestCase):
+    """仙宫云把模型存成指向 /.xgcos/.links/ 的符号链接：模型列表、模型详情都要认"""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.store, self.models = base/"store", base/"models"
+        (self.models/"Lora").mkdir(parents=True)
+        self.store.mkdir()
+        blob = self.store/"abc.safetensors"
+        blob.write_bytes(b"x" * 10)
+        try:
+            (self.models/"Lora"/"a.safetensors").symlink_to(blob)
+            (self.models/"Lora"/"broken.safetensors").symlink_to(self.store/"gone.safetensors")
+        except OSError:
+            self.skipTest("这台机器不能建符号链接")
+        (self.models/"Lora"/"real.safetensors").write_bytes(b"y" * 3)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def names(self, **extra):
+        r = worker.run(dict(op="list", dir=str(self.models), ext=[".safetensors"], limit=100, **extra))
+        return sorted(rel for _, rel, _ in r["files"])
+
+    def test_list_includes_symlinked_models_only_when_asked(self):
+        self.assertEqual(self.names(), ["Lora/real.safetensors"])
+        self.assertEqual(self.names(links=True), ["Lora/a.safetensors", "Lora/real.safetensors"])
+
+    def test_model_detail_follows_link(self):
+        r = worker.run(dict(op="model", dir=str(self.models), rel="Lora/a.safetensors", digest=True))
+        self.assertEqual(r["digest"], hashlib.sha256(b"x" * 10).hexdigest())
+        with self.assertRaises(ValueError):
+            worker.run(dict(op="model", dir=str(self.models), rel="../store/abc.safetensors", digest=True))
+
+
 if __name__ == "__main__":
     unittest.main()

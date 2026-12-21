@@ -1265,8 +1265,11 @@ def run(req):
         import base64
         import tempfile
         directory=Path(req["dir"]).resolve()
-        target=(directory/req["rel"]).resolve()
-        if directory not in target.parents or not target.is_file():
+        rel=Path(req["rel"])
+        # 仙宫云会把模型存成指向 /.xgcos/.links/ 的符号链接：按链接本身所在的位置判断，说明文件也放在链接旁边
+        target=directory/rel
+        if (rel.is_absolute() or ".." in rel.parts or (directory!=target.parent.resolve() and directory not in target.parent.resolve().parents)
+                or not target.is_file()):
             raise ValueError("所选模型已移动或不在该目录")
         if req.get("digest"):
             h=hashlib.sha256()
@@ -1358,7 +1361,10 @@ def run(req):
                 dirs[:] = [d for d in dirs if not d.startswith(".")]
                 for name in names:
                     p = Path(parent)/name
-                    if p.suffix.lower() not in req["ext"] or p.is_symlink():
+                    if p.suffix.lower() not in req["ext"]:
+                        continue
+                    # 模型目录里的符号链接（仙宫云的模型存储就是这样放的）要列出来；输出同步等其他用途照旧跳过
+                    if p.is_symlink() and not (req.get("links") and p.is_file()):
                         continue
                     try:
                         s = p.stat()
