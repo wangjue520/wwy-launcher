@@ -89,6 +89,9 @@ DEFAULT_CONFIG = {
     # 手动网络代理（Clash 等本机代理的 HTTP 端口），全局生效，见 proxy_manager
     "proxy_enabled": False,
     "proxy_url": "",
+    # 打开 WebUI / ComfyUI / 训练器页面用哪个浏览器：system / custom / embedded，见 browser_open
+    "page_browser": "system",
+    "page_browser_path": "",
     # 新版 Neo (neo2) 专属参数
     "reserve_vram_gb": "",       # --reserve-vram GB
     "unet_precision": "auto",
@@ -1002,6 +1005,7 @@ def build_launch_env_overrides(cfg, root_dir, notes=None):
     # 不指定 UTF-8 时按系统代码页输出，中文 Windows 上打印 GBK 里没有的字会报 'gbk' codec can't encode。
     # 启动 ComfyUI 一直有这两项（build_comfy_env），WebUI 以前漏了
     overrides = {"PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
+    overrides.update(_page_browser_env(cfg))
 
     custom_python = (cfg.get("custom_python_path") or "").strip()
     bundled_python = ""
@@ -1477,7 +1481,7 @@ def build_comfy_args(cfg):
             args.append(triton)
     except Exception:
         pass
-    if cfg.get("autolaunch"):
+    if cfg.get("autolaunch") and not _launcher_opens_pages(cfg):
         args.append("--auto-launch")
     # 内置 ComfyUI-Manager：依赖装好了（pip 包 comfyui_manager 在）就自动启用。
     # 没装依赖时加了这个参数 ComfyUI 只会打警告，但也别给用户添乱，所以先检查
@@ -1539,6 +1543,7 @@ def build_comfy_env(cfg, root_dir):
     env["PYTHONUNBUFFERED"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
     env["GIT_TERMINAL_PROMPT"] = "0"
+    env.update(_page_browser_env(cfg))
     try:
         env["GIT_CONFIG_GLOBAL"] = _empty_gitconfig_path()
     except OSError:
@@ -1601,14 +1606,33 @@ def _drop_unsupported(args, root_dir, notes):
     return kept
 
 
+def _launcher_opens_pages(cfg):
+    """设置里指定了浏览器 / 内置浏览器时，页面由启动器来开，WebUI / ComfyUI 自己的自动打开要关掉"""
+    try:
+        import browser_open
+        return browser_open.takes_over(cfg)
+    except Exception:
+        return False
+
+
+def _page_browser_env(cfg):
+    try:
+        import browser_open
+        return browser_open.child_env(cfg)
+    except Exception:
+        return {}
+
+
 def webui_opens_browser(cfg, root_dir):
     """Forge / A1111 启动后会不会自己打开浏览器。
 
     除了 --autolaunch，WebUI 设置里还有「Launch the webui in browser on startup」（config.json 的
     auto_launch_browser，默认 Local = 没有 --listen / --share 等对外监听时自动打开）。启动器就绪后
     也会打开一次，两边都开就是两个标签页。"""
+    if cfg.get("autolaunch"):       # 不看生成的参数：指定了浏览器时 --autolaunch 会被拿掉，这里问的是「本来会不会」
+        return True
     if is_comfy(cfg):
-        return bool(cfg.get("autolaunch"))
+        return False
     args = build_commandline_args(cfg, root_dir).split()
     if "--autolaunch" in args:
         return True
@@ -1644,7 +1668,7 @@ def build_commandline_args(cfg, root_dir=None, notes=None):
     if cfg.get("enable_insecure_extension_access"):
         args.append("--enable-insecure-extension-access")
 
-    if cfg.get("autolaunch"):
+    if cfg.get("autolaunch") and not _launcher_opens_pages(cfg):
         args.append("--autolaunch")
 
     if cfg.get("skip_python_version_check"):

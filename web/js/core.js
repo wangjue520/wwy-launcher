@@ -619,7 +619,7 @@
   // 下面这些仍然在本机执行：联动本身、开浏览器、本机文件选择 / 拖放、本机启动器的更新和退出
   const LOCAL_API = new Set(["remote_call", "open_url", "exit_app", "request_exit_confirm", "drop_files",
     "drop_debug", "handle_dropped_paths", "launcher_check_update", "launcher_update", "launcher_restart",
-    "choose_files", "choose_images", "log_frontend", "activity_entries", "activity_clear", "activity_open"]);
+    "choose_files", "choose_images", "page_browser_get", "page_browser_set", "page_browser_pick", "log_frontend", "activity_entries", "activity_clear", "activity_open"]);
   // 图片反推 / 图片信息：处理的是这台电脑上的图片，整页在本机跑（模型、设置、选文件夹、定位文件都是本机的）
   const LOCAL_PREFIX = ["wd14_", "caption_", "meta_"];
   const LOCAL_PAGES = new Set(["wd14", "meta"]);

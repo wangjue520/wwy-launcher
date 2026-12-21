@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """
-内置浏览器窗口：在启动器里开一个能登录、能记住登录的网页窗口（目前给 C 站用）。
+内置浏览器窗口：在启动器里开一个能登录、能记住登录的网页窗口
+（C 站用它下模型；设置里选了「启动器内置浏览器」时 WebUI / ComfyUI / 训练器页面也开在这里，见 browser_open）。
 
 主窗口是「无痕」的（pywebview 默认，每次启动都是干净的），这里另开的窗口要三样不一样的东西：
   1. 自己的用户数据目录、不清 Cookie —— 登录一次，下次还在；
@@ -32,7 +33,8 @@ class Session:
     def __init__(self, title, profile_dir, on_download, track_re=None):
         self.title = title
         self.profile_dir = profile_dir
-        self.on_download = on_download
+        self.on_download = on_download      # None = 下载交给浏览器内核自己处理（存到系统的「下载」文件夹）
+        self.external_links = False         # True = 「在新窗口打开」的链接交给系统浏览器，不在本窗口里跳转
         self.track_re = re.compile(track_re) if track_re else None
         self.window = None
         self.last_tracked = ""      # 最近一次匹配 track_re 的跳转地址（下载是从哪个链接点出来的）
@@ -118,7 +120,8 @@ def install():
                     pass
 
             def on_new_window_request(self, sender, args):
-                if _session_of(self.pywebview_window) is None:
+                s = _session_of(self.pywebview_window)
+                if s is None or s.external_links:
                     return orig_new_window(self, sender, args)
                 args.set_Handled(True)
                 self.load_url(str(args.get_Uri()))
@@ -127,6 +130,8 @@ def install():
                 s = _session_of(self.pywebview_window)
                 if s is None:
                     return orig_download(self, sender, args)
+                if s.on_download is None:
+                    return          # 不取消也不接管：内核按普通浏览器的方式下载，带它自己的下载提示
                 info = None
                 try:
                     op = args.DownloadOperation

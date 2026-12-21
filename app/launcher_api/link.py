@@ -34,6 +34,7 @@ _LINK_DENY = {
     "launcher_update", "launcher_restart", "remote_call", "outputs_reveal", "outputs_open",
     "reveal_image", "open_output_folder", "ver_open_backup", "ext_open_dir", "trainer_open",
     "log_frontend", "activity_entries", "activity_clear", "activity_open",
+    "page_browser_get", "page_browser_set", "page_browser_pick",   # 浏览器是本机的；让远端指定一个 exe 等于让它在本机执行程序
 }
 # 远程模式下仍然显示本机事件的 scope（联动自己的状态、本机启动器的自更新；
 # 图片反推 / 图片信息两页处理的是这台电脑上的图片，远程时也在本机跑）

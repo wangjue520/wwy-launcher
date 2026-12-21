@@ -425,6 +425,19 @@
           <div class="hint">打开后整个文件夹换目录、换盘符、拷到别的电脑都能直接用：启动器按自己现在的位置找实例。只有放在启动器文件夹里面、或者和启动器文件夹并排放的目录（比如 <code>..\ComfyUI</code>）才会存成相对路径，别处的照旧存完整路径。拷到别的电脑时只清掉 Civitai / liblib / AI 诊断的 Key 和网络检测结果，实例保留。</div>
         </div>
 
+        <div class="card" id="browser-card">
+          <div class="card-title">打开网页用的浏览器<span class="card-title-hint">WebUI / ComfyUI / LoRA 训练器的页面用哪个浏览器打开</span></div>
+          <div class="form-grid">
+            <label>浏览器</label>
+            <select id="s-browser"><option value="system">系统默认浏览器</option></select>
+          </div>
+          <div class="row" style="align-items:center">
+            <span class="hint" id="s-browser-status"></span>
+            <button class="btn" id="s-browser-refresh">重新查找</button>
+          </div>
+          <div class="hint">选「指定浏览器」后，启动器打开的所有网页都用它，WebUI / ComfyUI 里的插件自己开的网页也会跟着用。选「启动器内置浏览器」后，出图页面开在启动器自己的窗口里（同一个地址只开一个窗口，再点「打开」是把它调到前面），页面里点开的外部链接仍交给系统默认浏览器。两种情况下 WebUI / ComfyUI 自己的「启动后自动打开浏览器」都由启动器接管，不会再用系统默认浏览器多开一个。已经在运行的实例下次启动时按新设置来。</div>
+        </div>
+
         <div class="card">
           <div class="card-title">网络代理<span class="card-title-hint">所有实例共用，不分实例</span></div>
           <label class="chk-row">

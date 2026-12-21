@@ -17,7 +17,6 @@ import subprocess
 import threading
 import time
 import traceback
-import webbrowser
 
 import config_manager as cm
 import instance_detach as idt
@@ -481,14 +480,22 @@ class InstanceRunner:
     def _auto_open(self, cfg, root=None):
         # WebUI 自己会开浏览器（--autolaunch，或 WebUI 设置里默认开启的「启动时在浏览器中打开」）时，
         # 启动器就不再重复打开，否则每次一键启动都弹两个标签页
+        try:
+            opens_itself = cm.webui_opens_browser(cfg, root) if root is not None else bool(cfg.get("autolaunch"))
+        except Exception:
+            opens_itself = bool(cfg.get("autolaunch"))
+        try:
+            import browser_open
+            takeover = browser_open.takes_over(cfg)
+        except Exception:
+            takeover = False
+        if takeover:
+            # 设置里指定了浏览器 / 内置浏览器：WebUI 自己的自动打开已被关掉（它只会用系统默认浏览器），
+            # 原本会由它打开的，现在由启动器按设置来开
+            return bool(cfg.get("auto_open_browser_on_ready", True)) or opens_itself
         if not cfg.get("auto_open_browser_on_ready", True):
             return False
-        if root is None:
-            return not bool(cfg.get("autolaunch"))
-        try:
-            return not cm.webui_opens_browser(cfg, root)
-        except Exception:
-            return not bool(cfg.get("autolaunch"))
+        return not opens_itself
 
     def _mark_ready(self, gen, url, text, auto_open):
         with self.lock:
@@ -510,10 +517,7 @@ class InstanceRunner:
         if auto_open and self.remote_started:
             self.emit("open_remote", url=url)
         elif auto_open:
-            try:
-                webbrowser.open(url)
-            except Exception:
-                pass
+            self.api.open_url(url)
         return True
 
     # ---------------------------------------------------------- 端口 ----

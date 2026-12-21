@@ -681,6 +681,12 @@
         exists: true, time_text: "2026-10-13 21:40", size_text: "1.45 MB", chars: ["hatsune_miku"],
         tags: ["1girl", "solo", "long_hair", "looking_at_viewer"], loras: [{ name: "detail_tweaker", weight: "0.6" }], collections: [], iid: "demo" }),
       proxy_get: () => ok({ ok: true, enabled: false, url: "", status: "（预览模式）未开启" }),
+      page_browser_get: () => ok({ ok: true, mode: "system", path: "", effective: "system", embedded_ok: true, status: "用系统默认浏览器",
+        browsers: [{ name: "Google Chrome", path: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" },
+          { name: "Microsoft Edge", path: "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe" }] }),
+      page_browser_set: (mode, path) => ok({ ok: true, mode, path: path || "", effective: mode, embedded_ok: true, browsers: [],
+        status: mode === "custom" ? "启动器打开的网页都用：" + path : mode === "embedded" ? "页面开在启动器自己的窗口里" : "用系统默认浏览器" }),
+      page_browser_pick: () => ok({ ok: true, path: "" }),
       detect_installs: () => ok({ ok: true, installs: [
         { path: "G:\\ai\\ComfyUI", kind: "comfyui", label: "ComfyUI", current: true, added: true, instance: "ComfyUI" },
         { path: "D:\\ai\\ComfyPack", kind: "comfyui", label: "ComfyUI", current: false, added: false },

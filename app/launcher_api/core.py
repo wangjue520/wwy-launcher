@@ -661,11 +661,17 @@ class LauncherApi:
                 return {"ok": True, "deduped": True}
             self._last_open_url = url
             self._last_open_url_ts = now
+        # 用哪个浏览器由设置决定（系统默认 / 指定的浏览器 / 启动器内置浏览器），见 browser_open
+        try:
+            import browser_open
+            return {"ok": True, "via": browser_open.open_page(self, url)}
+        except Exception as e:
+            print(f"[浏览器] 按设置打开 {url} 失败（{type(e).__name__}: {e}），改用系统默认浏览器", flush=True)
         try:
             webbrowser.open(url)
-        except Exception:
-            pass
-        return {"ok": True}
+        except Exception as e:
+            return {"ok": False, "error": f"打不开浏览器: {e}"}
+        return {"ok": True, "via": "system"}
 
     def open_tutorial(self):
         """启动器设置 →「关于 · 交流」：用系统默认程序打开随启动器附带的图文教程 PDF"""
