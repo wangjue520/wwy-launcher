@@ -309,12 +309,13 @@
   function buildBrand() {
     var name = document.querySelector(".brand-name");
     if (!name) return null;
-    var html = name.innerHTML;
-    var txt = name.textContent.trim();          // "WWY 启动器"
+    // 用 index.html 里的简体原文拆，不用当前文字：界面语言不是简体时那是译文，拆出来的 span
+    // 就不会随语言切换；构型风格的装 / 拆和这里交错时还可能是它的结构
+    var txt = "WWY 启动器";
     var sp = txt.indexOf(" ");
     name.textContent = sp > 0 ? txt.slice(0, sp) : txt;
     if (sp > 0) el("span", "vb-cn", txt.slice(sp + 1), name);
-    return html;
+    return txt;
   }
 
   /* ---------------- 装 / 拆 ---------------- */
@@ -356,7 +357,7 @@
     root.classList.remove("vb-kick");
     [built.deco, built.front, built.mast, built.node, built.note].forEach(function (n) { if (n && n.parentNode) n.remove(); });
     var name = document.querySelector(".brand-name");
-    if (name && built.brandHTML != null) name.innerHTML = built.brandHTML;
+    if (name && built.brandHTML != null) name.textContent = built.brandHTML;
     built = null;
   }
 

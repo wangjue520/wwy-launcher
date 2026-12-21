@@ -11,6 +11,7 @@
 <link rel="stylesheet" href="themes/bauform-base.css">
 <link rel="stylesheet" href="themes/endfield-splash.css">
 <link rel="stylesheet" href="cloud.css">
+<link rel="stylesheet" href="i18n/i18n.css">
 </head>
 <body>
 
@@ -159,7 +160,7 @@
 
         <div class="console-wrap">
           <div class="console-head"><span>运行日志</span><span class="console-btns"><button class="btn btn-xs" id="launch-diag" title="分析运行日志里的报错，给出解决办法和一键修复">诊断<em class="dg-badge" id="launch-diag-badge" hidden></em></button><button class="btn btn-xs" id="launch-log-clear">清空</button></span></div>
-          <pre class="console" id="launch-log"></pre>
+          <pre class="console" id="launch-log" data-i18n-skip></pre>
         </div>
       </section>
 
@@ -341,7 +342,7 @@
                 </div>
                 <div class="form-grid link-form">
                   <label>端口</label>
-                  <div class="row"><input type="text" id="link-port" style="max-width:110px"><button class="btn btn-xs" id="link-port-save">应用</button></div>
+                  <div class="row"><input type="text" id="link-port" style="max-width:110px"><button class="btn btn-xs" id="link-port-save" data-i18n="应用（按钮：让设置生效）">应用</button></div>
                   <label>本机地址</label><span class="hint" id="link-ips">—</span>
                   <label>已连接</label><span class="hint" id="link-clients">暂无</span>
                 </div>
@@ -369,6 +370,11 @@
           <div class="card-title">多实例<span class="card-title-hint">同时管理多个 ComfyUI / WebUI；只用一个的话不用管</span></div>
           <label class="chk-row"><input type="checkbox" id="s-multi"><i></i><span>显示多实例功能（实例切换、实例管理页、共享模型库）。添加第二个实例后会自动打开</span></label>
           <div class="hint" id="s-multi-hint"></div>
+        </div>
+
+        <div class="card" id="lang-card">
+          <div class="card-title">界面语言 · Language<span class="card-title-hint">切换后立即生效。首次启动时按 Windows 的显示语言自动选一次，之后以这里的选择为准</span></div>
+          <select id="s-ui-lang" data-i18n-skip></select>
         </div>
 
         <div class="card">
@@ -1324,6 +1330,7 @@
 <div id="toasts"></div>
 
 <script src="js/current_theme.js"></script>
+<script src="js/i18n.js"></script>
 <script src="js/themes.js"></script>
 <script src="media/vector-splash.js"></script>
 <script src="js/vector-scene.js"></script>
