@@ -32,10 +32,12 @@ BACKEND_FILES = [
     # 界面上的选项 / 列表文字（参数建议、反推模型和提示词模板、部署页的节点清单、模型目录…）
     "app/launch_tuning.py", "app/vlm_caption_core.py", "app/wd14_tagger_core.py", "app/comfy_nodes.py",
     "app/adetailer_models.py", "app/h3_models.py", "app/plugin_registry.py",
+    # 打开网页用的浏览器、自动代理的状态文字、模型分段下载的日志
+    "app/browser_open.py", "app/proxy_manager.py", "app/fast_download.py",
 ] + [f"app/launcher_api/{m}.py" for m in (
     "core", "common", "instances", "outputs", "models", "library", "civitai", "wd14", "trainer", "labs",
     "link", "versions", "browser", "h3", "send", "imageinfo", "catalog", "selfupdate", "perf", "plugins",
-    "pack", "vlm")]
+    "pack", "vlm", "pagebrowser")]
 JSON_FILES = ["app/model_catalog.json"]   # 「常用模型一键下载」目录里的说明文字
 
 HAN = re.compile(r"[\u3400-\u9fff]")
