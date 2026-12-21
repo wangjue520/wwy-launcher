@@ -17,6 +17,7 @@ import subprocess
 import threading
 import time
 import traceback
+import webbrowser
 
 import config_manager as cm
 import instance_detach as idt
@@ -517,7 +518,15 @@ class InstanceRunner:
         if auto_open and self.remote_started:
             self.emit("open_remote", url=url)
         elif auto_open:
-            self.api.open_url(url)
+            try:
+                import browser_open
+                browser_open.open_page(self.api, url)     # 系统默认 / 指定浏览器 / 内置浏览器，按设置来
+            except Exception as e:
+                print(f"[浏览器] 按设置打开 {url} 失败（{type(e).__name__}: {e}），改用系统默认浏览器", flush=True)
+                try:
+                    webbrowser.open(url)
+                except Exception as e2:
+                    print(f"[浏览器] 系统默认浏览器也打不开: {e2}", flush=True)
         return True
 
     # ---------------------------------------------------------- 端口 ----
