@@ -80,6 +80,36 @@ def _ticket(repo, token, name="payload.bin"):
         return target
 
 
+_usable = {}         # 用户 -> (时间, 能不能用)
+USABLE_TTL = 6 * 3600
+
+
+def usable(token, user):
+    """
+    魔搭还给不给「免令牌的临时下载地址」。2026-12 起带令牌请求私有仓库的文件会直接返回内容、不再跳转，
+    云端拿不到能用的地址，中转必然失败（文件白传一遍再退回直传）。上传前拿中转仓库里现成的 README.md 探一下，
+    结果记 6 小时；魔搭哪天恢复跳转，这里会自动重新用上。
+    """
+    if not token or not user:
+        return False
+    hit = _usable.get(user)
+    if hit and time.monotonic() - hit[0] < USABLE_TTL:
+        return hit[1]
+    ok = False
+    try:
+        _ticket(user + "/" + REPO, token, "README.md")
+        ok = True
+    except CloudError:
+        ok = False
+    except Exception:
+        return False          # 网络问题：不记结果，下次再探
+    _usable[user] = (time.monotonic(), ok)
+    return ok
+
+
+NO_TICKET = "魔搭现在不给临时下载地址了（带令牌请求会直接返回文件内容），中转用不了，这次不经魔搭"
+
+
 class _Meter:
     def __init__(self, stream, report, size):
         self.stream, self.report, self.size = stream, report, size
@@ -156,6 +186,8 @@ def modelscope(path, token, user, receive, report):
     删整个仓库要「删除仓库」权限，普通 SDK 令牌没有；删文件只要写权限。"""
     repo = user + "/" + REPO
     name = "tmp/" + uuid.uuid4().hex + ".bin"
+    if not usable(token, user):
+        raise CloudError(NO_TICKET)
     try:
         with _account(token) as api:
             _ready_repo(api, repo, report)

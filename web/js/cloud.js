@@ -275,7 +275,7 @@
     goPage("deploy");
   }
   function library(){
-    const rows=images.map(m=>({id:m.id,name:m.name||m.id,kind:m.id===trainer?"trainer":m.hint,src:"private",owner:m.original_owner,size:m.size}));
+    const rows=images.map(m=>({id:m.id,name:m.unnamed?`未命名镜像 ${String(m.id).slice(0,8)}`:(m.name||m.id),kind:m.id===trainer?"trainer":m.hint,src:"private",owner:m.original_owner,size:m.size}));
     for(const [id,name] of community().slice(1))rows.push({id,name,kind:"comfy",src:"community",saved:Object.hasOwn(favorites,id)});
     if(!rows.some(m=>m.id===trainer))rows.push({name:"WWY LoRA 训练器",id:trainer,kind:"trainer",src:"community"});
     rows.push({id:"",name:"Forge Neo · 全新安装",kind:"webui",src:"public"});

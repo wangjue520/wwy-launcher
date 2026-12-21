@@ -52,6 +52,24 @@ def describe(session, kind, req, app):
     if not isinstance(entries, (tuple, list)) or not entries:
         raise CloudError("请先选择要传输的文件或条目")
     files = cf.Files(session, None, "", app)
+    if kind == "upload" and len(entries) > 1 and req.get("role") in cf.BUNDLE_ROLES:
+        # 一次选了多个文件：小文件打成包一起传（一个包一行），大文件照旧一个一行
+        sized = []
+        for value in entries:
+            if not isinstance(value, (str, Path)) or not value:
+                raise CloudError("请选择本地文件或文件夹")
+            path = Path(value).absolute()
+            sized.append((str(path), cf.validate_upload(path, req.get("role"))[1]))
+        sizes = dict(sized)
+        for group in cf.bundles(sized):
+            if len(group) == 1:
+                continue
+            args = {"iid": req["iid"], "connections": max(1, min(16, int(req.get("connections", 12)))),
+                    "paths": group, "role": req["role"], "bundle": True}
+            name = f"{cf.name_of(Path(group[0]).name)} 等 {len(group)} 个文件（打包上传）"
+            yield dict(id=uuid.uuid4().hex, iid=req["iid"], kind=kind, name=name,
+                       size=sum(sizes[p] for p in group), added=time.time(), _args=args, _app=app)
+        entries = [g[0] for g in cf.bundles(sized) if len(g) == 1]
     for value in entries:
         args = {"iid": req["iid"], "connections": max(1, min(16, int(req.get("connections", 12))))}
         if kind == "pull":

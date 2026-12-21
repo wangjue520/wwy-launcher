@@ -576,6 +576,55 @@ def verify(path, size, digest):
             raise ValueError("SHA-256 校验不通过")
 
 
+def unpack_files(req):
+    """多文件打包上传的云端一半：拆进目标目录，逐个核对 sha256；已有相同的跳过，同名不同的不覆盖"""
+    import zipfile
+    stage, target = Path(req["stage"]), Path(req["dir"])
+    want = {}
+    for name, size, sha in req["files"]:
+        if (not isinstance(name, str) or not name or name in (".", "..") or "/" in name or "\\" in name
+                or name.startswith(".wwy-") or not re.fullmatch("[0-9a-f]{64}", str(sha))):
+            raise ValueError("打包清单无效")
+        want[name] = (int(size), sha)
+    saved, skipped, conflicts = [], [], []
+    try:
+        if stage.is_symlink() or not stage.is_file():
+            raise ValueError("没有找到上传的包")
+        target.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(stage) as archive:
+            members = archive.infolist()
+            if sorted(m.filename for m in members) != sorted(want):
+                raise ValueError("包里的文件和清单对不上")
+            for n, member in enumerate(members):
+                size, sha = want[member.filename]
+                dest = target/member.filename
+                if dest.exists() or dest.is_symlink():
+                    try:
+                        verify(dest, size, sha)
+                        skipped.append(member.filename)
+                    except (ValueError, OSError):
+                        conflicts.append(member.filename)
+                    continue
+                part = target/(".wwy-" + sha + ".unpack")
+                part.unlink(missing_ok=True)
+                try:
+                    with archive.open(member) as src, part.open("xb") as dst:
+                        shutil.copyfileobj(src, dst, 1 << 20)
+                    verify(part, size, sha)
+                    try:
+                        os.link(part, dest)
+                        saved.append(member.filename)
+                    except FileExistsError:
+                        conflicts.append(member.filename)
+                finally:
+                    part.unlink(missing_ok=True)
+                if n % 10 == 0:
+                    emit(progress="云端拆包 %d / %d" % (n + 1, len(members)))
+    finally:
+        stage.unlink(missing_ok=True)
+    return dict(saved=saved, skipped=skipped, conflicts=conflicts)
+
+
 def receive(req):
     dest, part = Path(req["dest"]), Path(req["part"])
     if dest.exists():
@@ -1292,6 +1341,8 @@ def run(req):
         return {"missing": missing}
     if op == "receive":
         return receive(req)
+    if op == "unpack_files":
+        return unpack_files(req)
     if op == "log":
         if not LOG.is_file():
             return {"log": "未找到 WWY 启动日志。自启镜像请查看作者提供的日志。"}
