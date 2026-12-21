@@ -954,13 +954,15 @@
     if(id&&online){el(id).open=true;el(id).scrollIntoView({block:"nearest"});}
   }
   async function transfer(op,args){
-    if(!enabled){go("data");return fail("请确认目标实例后重新发送");}
+    // 在本地模式下（比如模型管理页的「发送 LoRA 到仙宫云」）也能直接发：先恢复登录，再在确认框里写明发到哪台实例
+    if(!lab)return fail("请先在「启动器设置 → 实验室」打开仙宫云");
+    if(!enabled)await restore();
     if(!current()){go("data");return fail("请先登录并选择目标实例，再重新发起传输");}
     const destination=opts();
     if(!isOn(current()))return fail("当前实例未运行，请先点击一键启动");
     if(!await App.confirm("传输到 "+label(),op==="upload"?"发送以下文件到当前镜像："+args.paths.map(p=>p.split(/[\\/]/).pop()).join("、"):
       "将 "+args.items.length+" 个文件按类型放到云端。网站模型会经本机临时缓存。","开始传输"))return;
-    if(!enabled||destination.iid!==iid())return fail("实例已切换，请重新选择文件");
+    if(!lab||destination.iid!==iid())return fail("实例已切换，请重新选择文件");
     return enqueue(op,{...destination,...args});
   }
   /* ---------- 传输队列：模型、插件、脚本都排队传，每台实例按顺序一个个传，不同实例同时传 ---------- */
@@ -1107,6 +1109,12 @@
       return panel.animate([{transform:"none"},{transform:"translateX(102%)"}],{duration:320,delay:280,easing:ease,fill:"forwards"}).finished;
     }).then(done,done);
   }
+  /* 恢复上次记住的登录：只做一次。切进仙宫云模式时做；在本地模式下点「发送到仙宫云」也先做这一步，不用先切过去 */
+  let restoring=null;
+  function restore(){
+    if(!tried){tried=true;restoring=call("login",{restore:true}).catch(()=>null);}
+    return restoring||Promise.resolve();
+  }
   function mode(on){
     on=on&&lab;   // 过场动画播到一半时在实验室关掉了：别再切进去
     const changed=enabled!==on;
@@ -1116,7 +1124,7 @@
     el("panel").hidden=!on;
     el("local").classList.toggle("on",!on);el("cloud").classList.toggle("on",on);
     strips();
-    if(on&&!tried){tried=true;call("login",{restore:true}).then(()=>{if(enabled&&online&&App.currentPage!=="launch")goPage(App.currentPage);});}
+    if(on&&!tried)restore().then(()=>{if(enabled&&online&&App.currentPage!=="launch")goPage(App.currentPage);});
     if(changed&&App.currentPage)goPage(on&&!online?"launch":App.currentPage==="instances"&&!on&&!App.instances?.multi?"launch":App.currentPage);
   }
   const bridge={enabled:()=>enabled,route,
@@ -1146,7 +1154,7 @@
       return;
     }
     if(enabled)mode(false);
-    tried=false;++refreshEpoch;
+    tried=false;restoring=null;++refreshEpoch;
     queue.clear();el("queue-panel").hidden=true;renderQueue();
     render({login:false,items:[],images:[]});
   }
