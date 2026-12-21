@@ -47,6 +47,7 @@ _KNOWN_PATHS = [
 ]
 
 _lock = threading.Lock()
+_open_lock = threading.Lock()     # 内置窗口一个一个建：建窗口那一下要临时改全局的 WebView2 环境变量，两个实例同时就绪会互相踩
 _detected = None
 _pages = {}             # "主机:端口" → embedded_browser.Session
 _hooked_main = False
@@ -188,10 +189,11 @@ def child_env(cfg):
 def is_instance_page(url):
     """是不是本机 / 局域网里的页面（WebUI、ComfyUI、训练器、云端实例转发到本机的端口）"""
     try:
-        host = (urlparse(url).hostname or "").lower()
+        u = urlparse(url)
+        host = (u.hostname or "").lower()
     except ValueError:
         return False
-    if not host:
+    if u.scheme not in ("http", "https") or not host:
         return False
     if host == "localhost" or host.endswith(".localhost"):
         return True
@@ -221,12 +223,15 @@ def describe(cfg):
 # ------------------------------------------------------------
 
 def _open_system(url):
+    """webbrowser.open 找不到能用的浏览器时是返回 False，不抛异常——两种都算没打开"""
     try:
-        webbrowser.open(url)
-        return True
+        ok = bool(webbrowser.open(url))
     except Exception as e:
         print(f"[浏览器] 用系统默认浏览器打开 {url} 失败: {type(e).__name__}: {e}", flush=True)
         return False
+    if not ok:
+        print(f"[浏览器] 系统里没有能打开 {url} 的默认浏览器", flush=True)
+    return ok
 
 
 def _open_custom(path, url):
@@ -256,6 +261,11 @@ def _close_pages():
 def _open_embedded(api, url):
     """同一个地址（主机:端口）只开一个窗口：已经开着就调到前面，不重新加载——
     ComfyUI 画布上没保存的改动、WebUI 填了一半的参数都还在。"""
+    with _open_lock:
+        _open_embedded_locked(api, url)
+
+
+def _open_embedded_locked(api, url):
     global _hooked_main
     import embedded_browser as eb
     key = _page_key(url)
@@ -292,7 +302,7 @@ def _open_embedded(api, url):
 
 
 def open_page(api, url):
-    """按设置打开一个网址。返回实际用的方式（"system" / "custom" / "embedded"）。"""
+    """按设置打开一个网址。返回实际用的方式（"system" / "custom" / "embedded"），哪种都没打开返回 ""。"""
     cfg = api.cfg
     mode = effective_mode(cfg)
     if mode == "custom":
@@ -307,5 +317,4 @@ def open_page(api, url):
             return "embedded"
         except Exception as e:
             print(f"[浏览器] 内置浏览器打开失败（{type(e).__name__}: {e}），改用系统默认浏览器", flush=True)
-    _open_system(url)
-    return "system"
+    return "system" if _open_system(url) else ""

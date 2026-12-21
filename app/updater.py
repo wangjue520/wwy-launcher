@@ -121,6 +121,11 @@ def _git(git_exe, *args, timeout=30):
     return out
 
 
+def _has_git_dir():
+    """是不是 git 检出。git worktree 的 .git 是个文件（里面写着真正的仓库在哪），不是目录"""
+    return os.path.exists(os.path.join(APP_DIR, ".git"))
+
+
 def _git_local_info(git_exe):
     count = int(_git(git_exe, "rev-list", "--count", "HEAD"))
     sha = _git(git_exe, "rev-parse", "HEAD")
@@ -211,7 +216,7 @@ def get_local_info(cfg=None):
     一律视为可更新。
     """
     git_info = None
-    if os.path.isdir(os.path.join(APP_DIR, ".git")):
+    if _has_git_dir():
         git_exe = _find_git_exe(cfg)
         if git_exe:
             try:
@@ -434,6 +439,14 @@ def check_update(cfg=None, log_cb=None):
 
 def _update_via_git(git_exe, cfg, log_cb):
     """git fetch + 快进合并。GitHub 被墙时依次换加速代理地址直接 fetch。"""
+    try:
+        branch = _git(git_exe, "rev-parse", "--abbrev-ref", "HEAD")
+    except UpdateError:
+        branch = BRANCH
+    if branch not in (BRANCH, "HEAD"):
+        # 开发分支 / 工作树：下面快进不了会 reset --hard 对齐 main，没推送的提交和改动就全没了
+        raise UpdateError(f"当前在开发分支 {branch} 上，不自动更新（会把这个分支上的改动冲掉）。"
+                          f"要更新请自己切回 {BRANCH} 再点，或者用 git 合并")
     sources = ["origin"]
     try:
         import mirror_manager as mm
@@ -636,7 +649,7 @@ def perform_update(cfg=None, log_cb=None, progress_cb=None, cancel_flag=None):
 def _perform_update_locked(cfg, log_cb, progress_cb, cancel_flag):
     local = get_local_info(cfg)
     git_exe = _find_git_exe(cfg)
-    use_git = git_exe and os.path.isdir(os.path.join(APP_DIR, ".git"))
+    use_git = git_exe and _has_git_dir()
 
     if use_git:
         _update_via_git(git_exe, cfg, log_cb)

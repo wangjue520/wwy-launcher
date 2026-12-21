@@ -662,16 +662,21 @@ class LauncherApi:
             self._last_open_url = url
             self._last_open_url_ts = now
         # 用哪个浏览器由设置决定（系统默认 / 指定的浏览器 / 启动器内置浏览器），见 browser_open
+        via, error = "", ""
         try:
             import browser_open
-            return {"ok": True, "via": browser_open.open_page(self, url)}
+            via = browser_open.open_page(self, url)
         except Exception as e:
             print(f"[浏览器] 按设置打开 {url} 失败（{type(e).__name__}: {e}），改用系统默认浏览器", flush=True)
-        try:
-            webbrowser.open(url)
-        except Exception as e:
-            return {"ok": False, "error": f"打不开浏览器: {e}"}
-        return {"ok": True, "via": "system"}
+            try:
+                via = "system" if webbrowser.open(url) else ""
+            except Exception as e2:
+                error = str(e2)
+        if via:
+            return {"ok": True, "via": via}
+        with self._open_lock:       # 没打开成：别让「1.5 秒内同一网址不重复开」挡住用户马上再点一次
+            self._last_open_url = None
+        return {"ok": False, "error": "打不开浏览器" + (f"：{error}" if error else "（系统里没有可用的默认浏览器）")}
 
     def open_tutorial(self):
         """启动器设置 →「关于 · 交流」：用系统默认程序打开随启动器附带的图文教程 PDF"""

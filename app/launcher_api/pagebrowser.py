@@ -43,12 +43,19 @@ def _api_page_browser_set(self, mode, path=""):
     if mode == "embedded" and not bo.embedded_available():
         return {"ok": False, "error": "这台电脑开不了内置浏览器（界面组件不支持），请选别的"}
     with self._cfg_lock:
+        before = {k: self.cfg.get(k) for k in ("page_browser", "page_browser_path")}
         self.cfg["page_browser"] = mode
         if path:        # 换回别的选项时路径留着，下次选「指定浏览器」不用重找
             self.cfg["page_browser_path"] = path
         try:
             cm.save_config(self.cfg)
         except OSError as e:
+            # 没存上就退回去：否则这次按新的来、重启后又变回旧的，界面和实际对不上
+            for k, v in before.items():
+                if v is None:
+                    self.cfg.pop(k, None)
+                else:
+                    self.cfg[k] = v
             return {"ok": False, "error": f"设置没保存上：{e}"}
     return _state(self)
 

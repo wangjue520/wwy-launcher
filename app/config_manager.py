@@ -89,6 +89,7 @@ DEFAULT_CONFIG = {
     # 手动网络代理（Clash 等本机代理的 HTTP 端口），全局生效，见 proxy_manager
     "proxy_enabled": False,
     "proxy_url": "",
+    "proxy_auto": True,      # 没手填代理时，自动检测本机在运行的梯子并使用（见 proxy_manager）
     # 打开 WebUI / ComfyUI / 训练器页面用哪个浏览器：system / custom / embedded，见 browser_open
     "page_browser": "system",
     "page_browser_path": "",
@@ -1284,10 +1285,21 @@ def _empty_gitconfig_path():
     return f
 
 
+def _check_auto_proxy(cfg):
+    """子进程的代理变量是从本进程环境抄的。自动用上的梯子要是已经关了，先撤掉再抄，
+    别把一个死端口传给 pip / git / WebUI。"""
+    try:
+        import proxy_manager as pm
+        pm.ensure_auto_alive(cfg, log=lambda t: print(t, flush=True))
+    except Exception as e:
+        print(f"[网络] 复查自动代理出错: {type(e).__name__}: {e}", flush=True)
+
+
 def build_subprocess_env(cfg, root_dir):
     """给 webui.bat / git 等子进程用的干净环境：剥掉污染变量 + 叠加启动器
     覆盖变量 + git 交互隔离。代理变量（HTTP_PROXY 等）保留——显式设过
     代理环境的用户通常需要它。"""
+    _check_auto_proxy(cfg)
     env = {}
     for k, v in os.environ.items():
         ku = k.upper()  # Windows 环境变量名不区分大小写
@@ -1513,11 +1525,18 @@ def build_comfy_args(cfg):
         # A 卡：去掉 N 卡专用参数（sage/flash/cuda-malloc 等），补上 ROCm 推荐参数
         import amd_rocm
         args = amd_rocm.apply_args(args, amd_rocm.COMFY_ARGS)
+    if _launcher_opens_pages(cfg):
+        # 页面由启动器按设置的浏览器来开。附加参数里手写的 --auto-launch、整合包的
+        # --windows-standalone-build（它会顺带打开自动打开）都要盖住；ComfyUI 是「最后出现的说了算」，
+        # 所以放在最末尾
+        args = [a for a in args if a not in ("--auto-launch", "--disable-auto-launch")]
+        args.append("--disable-auto-launch")
     return args
 
 
 def build_comfy_env(cfg, root_dir):
     """ComfyUI 子进程环境：消毒 + git 路径 + 镜像（ComfyUI 不走 webui.bat，不需要 PYTHON/VENV_DIR）"""
+    _check_auto_proxy(cfg)
     env = {}
     for k, v in os.environ.items():
         ku = k.upper()  # Windows 环境变量名不区分大小写
@@ -1632,7 +1651,10 @@ def webui_opens_browser(cfg, root_dir):
     if cfg.get("autolaunch"):       # 不看生成的参数：指定了浏览器时 --autolaunch 会被拿掉，这里问的是「本来会不会」
         return True
     if is_comfy(cfg):
-        return False
+        extra = (cfg.get("extra_args") or "").split()
+        if "--disable-auto-launch" in extra:
+            return False
+        return "--auto-launch" in extra or "--windows-standalone-build" in extra
     args = build_commandline_args(cfg, root_dir).split()
     if "--autolaunch" in args:
         return True

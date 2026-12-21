@@ -92,7 +92,7 @@ class OpenTest(unittest.TestCase):
         custom = mock.Mock(side_effect=OSError("拒绝访问") if custom_fails else lambda p, u: calls.append(("custom", p, u)))
         emb = mock.Mock(side_effect=RuntimeError("补丁打不上") if embedded_fails else lambda a, u: calls.append(("embedded", u)))
         with mock.patch.object(bo, "_open_custom", custom), mock.patch.object(bo, "_open_embedded", emb), \
-                mock.patch.object(bo, "_open_system", lambda u: calls.append(("system", u))), \
+                mock.patch.object(bo, "_open_system", lambda u: calls.append(("system", u)) or True), \
                 mock.patch.object(bo, "embedded_available", return_value=embedded_ok):
             via = bo.open_page(_Api(cfg), url)
         return via, calls
@@ -117,6 +117,23 @@ class OpenTest(unittest.TestCase):
         self.assertEqual(self._open(cfg, "http://127.0.0.1:8188/", embedded_fails=True)[0], "system")
 
 
+class SystemOpenResultTest(unittest.TestCase):
+    """webbrowser.open 找不到浏览器时返回 False 而不是抛异常，不能当成打开了"""
+
+    def test_false_and_exception_both_mean_not_opened(self):
+        with mock.patch.object(bo.webbrowser, "open", return_value=False):
+            self.assertFalse(bo._open_system("http://127.0.0.1:1/"))
+            self.assertEqual(bo.open_page(_Api({}), "http://127.0.0.1:1/"), "")
+        with mock.patch.object(bo.webbrowser, "open", side_effect=OSError("x")):
+            self.assertFalse(bo._open_system("http://127.0.0.1:1/"))
+        with mock.patch.object(bo.webbrowser, "open", return_value=True):
+            self.assertEqual(bo.open_page(_Api({}), "http://127.0.0.1:1/"), "system")
+
+    def test_non_http_is_never_an_instance_page(self):
+        for url in ("file:///C:/x.html", "ftp://127.0.0.1/", "javascript:alert(1)"):
+            self.assertFalse(bo.is_instance_page(url), url)
+
+
 class LaunchArgsTest(unittest.TestCase):
     """指定了浏览器时由启动器开页面：WebUI / ComfyUI 自己的自动打开要关掉，否则还会用系统默认浏览器多开一个"""
 
@@ -137,6 +154,17 @@ class LaunchArgsTest(unittest.TestCase):
         cfg = self._cfg(webui_branch="neo2", page_browser="custom", page_browser_path=self.exe)
         self.assertNotIn("--autolaunch", cm.build_commandline_args(cfg).split())
         self.assertTrue(cm.webui_opens_browser(cfg, self.root))     # 「本来会自己开」→ 启动器替它开
+
+    def test_comfy_auto_launch_is_overridden_even_from_extra_args(self):
+        # 整合包的 --windows-standalone-build 会顺带打开自动打开；附加参数里也可能手写 --auto-launch
+        base = dict(cm.DEFAULT_CONFIG, webui_branch="comfyui", webui_root=self.root, comfy_enable_manager=False,
+                    extra_args="--windows-standalone-build --auto-launch")
+        self.assertNotIn("--disable-auto-launch", cm.build_comfy_args(base))
+        self.assertTrue(cm.webui_opens_browser(base, self.root))
+        args = cm.build_comfy_args(dict(base, page_browser="custom", page_browser_path=self.exe))
+        self.assertEqual(args[-1], "--disable-auto-launch")
+        self.assertNotIn("--auto-launch", args)
+        self.assertIn("--windows-standalone-build", args)
 
     def test_env_overrides(self):
         cfg = self._cfg(webui_branch="neo2", page_browser="custom", page_browser_path=self.exe)
@@ -173,6 +201,52 @@ class AutoOpenTest(unittest.TestCase):
         self.assertTrue(self._auto(autolaunch=True, **kw))                  # 本来由 WebUI 开的，改由启动器开
         self.assertTrue(self._auto(autolaunch=True, auto_open_browser_on_ready=False, **kw))
         self.assertFalse(self._auto(auto_open_browser_on_ready=False, **kw))
+
+
+class RemoteLinkTest(unittest.TestCase):
+    """远端不能改主机用哪个浏览器：指定一个 exe 等于让主机执行任意程序"""
+
+    def test_update_config_drops_local_only_keys(self):
+        from launcher_api import link
+        got = []
+
+        class Host:
+            def update_config(self, changes):
+                got.append(changes)
+                return {"ok": True}
+
+        link._link_dispatch(Host(), "update_config", [{"page_browser": "custom", "page_browser_path": "C:\\evil.exe",
+                                                       "port": "7861"}])
+        self.assertEqual(got, [{"port": "7861"}])
+        for name in ("page_browser_set", "page_browser_pick", "page_browser_get"):
+            with self.assertRaises(PermissionError):
+                link._link_dispatch(Host(), name, [])
+
+
+class WorktreeTest(unittest.TestCase):
+    def test_git_file_counts_as_a_checkout(self):
+        import updater
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        with mock.patch.object(updater, "APP_DIR", tmp):
+            self.assertFalse(updater._has_git_dir())
+            with open(os.path.join(tmp, ".git"), "w") as f:       # git worktree：.git 是文件
+                f.write("gitdir: D:/repo/.git/worktrees/x\n")
+            self.assertTrue(updater._has_git_dir())
+
+    def test_dev_branch_is_not_reset_to_main(self):
+        import updater
+        calls = []
+
+        def fake_git(_exe, *args, **kw):
+            calls.append(args)
+            return "feat/something" if args[:2] == ("rev-parse", "--abbrev-ref") else ""
+
+        with mock.patch.object(updater, "_git", fake_git):
+            with self.assertRaises(updater.UpdateError) as cm_:
+                updater._update_via_git("git", {}, None)
+        self.assertIn("feat/something", str(cm_.exception))
+        self.assertEqual(calls, [("rev-parse", "--abbrev-ref", "HEAD")])     # 没走到 fetch / reset
 
 
 if __name__ == "__main__":
