@@ -189,13 +189,14 @@ class MeasureTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        cls.addClassCleanup(cls.srv.server_close)
         cls.srv.daemon_threads = True
         cls.base = f"http://127.0.0.1:{cls.srv.server_address[1]}"
-        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.srv.shutdown()
+        thread = threading.Thread(target=cls.srv.serve_forever, daemon=True)
+        thread.start()
+        # 清理按注册的逆序执行：先停止服务并等待线程退出，最后关闭监听套接字。
+        cls.addClassCleanup(thread.join)
+        cls.addClassCleanup(cls.srv.shutdown)
 
     def test_measure_ranks_and_respects_deadline(self):
         urls = [f"{self.base}/slow/a", f"{self.base}/fast/a", f"{self.base}/missing/a",

@@ -1,0 +1,9 @@
+# 与 requirements.txt 一起安装。云端测试使用本地 SSH 服务和模拟的中转客户端。
+paramiko>=3.5,<5
+huggingface_hub>=0.34,<2
+alibabacloud-oss-v2>=1.4,<2
+
+# ComfyUI 桌面版配置解析和 WD14 图像预处理
+PyYAML>=6
+numpy>=2.1
+Pillow>=10.4
