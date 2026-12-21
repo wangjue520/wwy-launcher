@@ -1,14 +1,20 @@
 # WWY AI 绘画启动器/工具箱（ComfyUI / Forge WebUI）
 
+**简体中文** · [English](README.en.md) · [日本語](README.ja.md) · [繁體中文](README.zh-TW.md)
+
 > 简称「WWY 启动器」。仓库原名 `forge-webui-launcher`，2026-11 改名为 `wwy-launcher`：旧链接、旧版本里的「检查更新」都会自动跳转到新地址，已经装好的不用重新下载。
 
-面向不懂 Python 的用户：界面美观、开箱即用、出错有中文提示。
+面向不懂 Python 的用户：界面美观、开箱即用、出错有提示（界面支持简体中文 / English / 日本語 / 繁體中文，第一次打开跟随系统语言）。
 一个启动器同时管理 **ComfyUI** 和 **Forge WebUI**（Neo / Classic），支持多实例同时运行；只用一个的话界面和以前一样简单。
 界面用 HTML/CSS/JS 实现（WebView2 渲染），可切换界面风格（默认"终末地 · 工业终端"，另有"新拟物"等）。
 
 📘 **图文教程（PDF，56 页）**：[WWY 启动器图文教程](教程Tutorial/WWY启动器图文教程.pdf)——下载部署、一键启动、模型下载与管理、输出管理、插件管理、图片反推 / 信息、报错诊断、版本管理、整合包、多实例、训练器、联动，启动器的每个功能都配了截图，最后是常见问题。
 
-> **English TL;DR**: A beginner-proof launcher for ComfyUI & Forge WebUI. Download the ZIP, extract to a pure-English path, double-click `启动WWY启动器.bat` (or place it next to the folder and use it from there), deploy with one click, download a checkpoint, press Launch. Full UI is in Chinese.
+> **English** — WWY Launcher is a free, portable, one-click launcher and installer for **ComfyUI** and **Stable Diffusion WebUI Forge** (Neo / Classic) on Windows: no Python or Git needed, multi-instance, shared model library, Civitai / Hugging Face / ModelScope model downloader, LoRA trainer, image metadata reader and output gallery. The UI is available in English, Japanese, Simplified and Traditional Chinese. → [README.en.md](README.en.md)
+>
+> **日本語** — WWY ランチャーは Windows 向けの **ComfyUI** / **Stable Diffusion WebUI Forge** 用ワンクリック導入・起動ツール（無料・ポータブル）です。Python や Git のインストール不要、複数インスタンス、共有モデルライブラリ、Civitai / Hugging Face / ModelScope からのモデルダウンロード、LoRA 学習、画像情報の読み取りに対応。画面は日本語に対応しています。→ [README.ja.md](README.ja.md)
+>
+> **繁體中文** — WWY 啟動器是 Windows 上免費、免安裝的 **ComfyUI** / **Stable Diffusion WebUI Forge** 一鍵部署與啟動工具：不用先裝 Python / Git、多實例、共用模型庫、Civitai / Hugging Face / 魔搭模型下載、LoRA 訓練器、圖片資訊讀取，介面支援繁體中文。→ [README.zh-TW.md](README.zh-TW.md)
 
 ---
 
@@ -45,7 +51,11 @@
 - **图片信息**：读取/编辑 A1111、ComfyUI、NovelAI 等来源的生成参数，可检测并补齐缺失模型
 - **一键发送到 WebUI / ComfyUI**：图片信息页和输出管理器里的图，提示词、LoRA、采样参数、高清修复和插件参数一键套到正在运行的 WebUI 文生图；发到 ComfyUI 时 ComfyUI 的图载入原工作流，WebUI 的图自动生成默认工作流（模型 / LoRA 按 ComfyUI 里的实际文件名填）。ComfyUI 的图发到 WebUI 会自动提取 tag、LoRA 和参数。实例启动时启动器自动放入桥接插件（ComfyUI：custom_nodes\\wwy_launcher_bridge；WebUI：extensions\\wwy_launcher_bridge）
 - **常用插件一键安装与版本管理**：按分支自动适配兼容版本；自己以前装的插件（文件夹名不同、zip 下载、另一个分支的版本）也能认出来；已装插件可检查更新、一键全部更新、换任意版本或回滚；ComfyUI 实例装专用节点并自动装依赖，部署 ComfyUI 时推荐节点随部署自动安装
-- **国内网络优化**：按 IP 归属地自动判断走 GitHub 加速代理 / PyPI 镜像 / HF 镜像，失败自动回退官方源
+- **国内网络优化**：按 IP 归属地自动判断走 GitHub 加速代理 / PyPI 镜像 / HF 镜像，失败自动回退官方源；开着梯子时自动检测并使用（Clash / v2rayN 等，梯子关了自动改回直连）
+- **模型下载更快**：常用模型在 HF 镜像、魔搭（ModelScope）、HF 官方之间测速选最快的，4～8 个连接分段下载，持续低速自动换线，下完核对 sha256
+- **多语言界面**：简体中文 / English / 日本語 / 繁體中文，第一次打开跟随 Windows 语言，「启动器设置 → 界面语言」随时切换，立即生效
+- **打开网页用哪个浏览器**：WebUI / ComfyUI / 训练器页面可以用系统默认浏览器、指定浏览器（Chrome、Edge…），或开在启动器自己的窗口里
+- **仙宫云（实验室）**：在启动器里租云端显卡跑 ComfyUI / Forge Neo / 训练器，传文件、同步出图、一键连接，见[仙宫云使用说明](docs/仙宫云使用说明.md)
 
 ---
 
