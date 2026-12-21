@@ -35,6 +35,7 @@ if WINDOWLESS:
 try:   # 上次 ZIP 更新时被界面占用、暂存起来的文件，趁界面还没打开先换上（必须在导入其它模块之前）
     import updater
     updater.apply_pending(print)
+    updater.repair_version_file(print)   # 旧版本更新过来时写错的版本号，见 updater._json_local_info
 except Exception:
     pass
 

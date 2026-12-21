@@ -63,9 +63,9 @@ VERSION_ERAS = [
 BASE_COUNT, BASE_VERSION = VERSION_ERAS[0]
 
 
-def version_of(count):
+def version_of(count, eras=None):
     count = max(0, int(count))
-    for base, ver in VERSION_ERAS:
+    for base, ver in (eras or VERSION_ERAS):
         if count >= base:
             return f"{ver}.{count - base:03d}"
     return f"3.0.{count:03d}"
@@ -139,15 +139,67 @@ def _json_local_info():
     try:
         with open(VERSION_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
+        count = int(data.get("count") or 0)
         return {
-            "version": data.get("version") or "未知",
+            # 文件里的版本号字符串不可信：它是「更新前的旧代码」按旧的大版本表算出来写进去的
+            # （从 3.1 时代的旧版直接更新到 4.0，会被写成 3.1.065）。提交数才是准的，
+            # 版本号一律用现在这份代码的 version_of 重算；没有提交数（很老的文件）才用原字符串。
+            "version": version_of(count) if count > 0 else (data.get("version") or "未知"),
             "commit": (data.get("commit") or "")[:7],
             "sha": data.get("commit") or "",
-            "count": int(data.get("count") or 0),
+            "count": count,
             "source": "version.json",
         }
     except Exception:
         return None
+
+
+def repair_version_file(log=None):
+    """启动时调用：version.json 里的版本号和按提交数算出来的对不上，就把文件改正。
+
+    对不上的原因见 _json_local_info。界面显示已经按提交数重算，这里只是让文件本身也对，
+    免得用户打开文件、或者整合包作者照着文件写版本号时看到一个旧号。返回改正后的版本号，没改返回 None。"""
+    try:
+        with open(VERSION_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        count = int(data.get("count") or 0)
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+    if count <= 0:
+        return None
+    right = version_of(count)
+    if data.get("version") == right:
+        return None
+    wrong = data.get("version")
+    data["version"] = right
+    try:
+        tmp = VERSION_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, VERSION_FILE)
+    except OSError:
+        return None
+    if log:
+        log(f"[更新] version.json 里的版本号 {wrong} 是旧版本算的，已改正为 {right}")
+    return right
+
+
+def _eras_on_disk():
+    """更新刚覆盖完时，磁盘上的 updater.py 已经是新的，内存里这份还是旧的。
+    从新文件里把 VERSION_ERAS 读出来，写 version.json 和提示「新版本 Vx」时用它，
+    否则跨大版本更新时会报出一个旧号。读不出来返回 None（调用方退回内存里的表）。"""
+    import ast
+    try:
+        with open(os.path.join(APP_DIR, "app", "updater.py"), "r", encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+        for node in tree.body:
+            if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                    and getattr(node.targets[0], "id", "") == "VERSION_ERAS"):
+                eras = ast.literal_eval(node.value)
+                return [(int(b), str(v)) for b, v in eras]
+    except Exception:
+        return None
+    return None
 
 
 def get_local_info(cfg=None):
@@ -360,8 +412,10 @@ def check_update(cfg=None, log_cb=None):
     remote_version = (version_of(remote["count"]) if remote.get("count")
                       else f"{BASE_VERSION}+{remote['short']}")
     has_update = True
-    if remote.get("source") == "version.json" and local.get("count"):
-        # version.json 记的是功能提交（之后还有一个 bump 提交），sha 对不上本地 HEAD，按提交数比较
+    if remote.get("count") and local.get("count"):
+        # 两边都有提交数就按提交数比。sha 不可靠：仓库里的 version.json 记的是发版提交的
+        # 上一个提交，刚下载 ZIP 的新用户本地 sha 永远对不上 main 的最新提交，
+        # 只比 sha 会让他们第一次打开就看到一条多余的「有更新」。
         has_update = remote["count"] > local["count"]
     elif local["sha"] and remote["sha"]:
         has_update = not remote["sha"].startswith(local["sha"])
@@ -586,14 +640,15 @@ def _perform_update_locked(cfg, log_cb, progress_cb, cancel_flag):
 
     if use_git:
         _update_via_git(git_exe, cfg, log_cb)
-        new_info = get_local_info(cfg)  # 重新按 git 算，count 已是最新
+        new_info = dict(get_local_info(cfg))  # 重新按 git 算，count 已是最新
+        new_info["version"] = version_of(new_info["count"], _eras_on_disk())
     else:
         if log_cb:
             log_cb("[更新] 未检测到 git 仓库，使用整包覆盖更新（配置和环境会保留）...")
         remote = _update_via_zip(cfg, log_cb, progress_cb, cancel_flag)
         count = remote.get("count") or (local["count"] + 1)
         new_info = {
-            "version": version_of(count),
+            "version": version_of(count, _eras_on_disk()),
             "commit": remote["short"],
             "sha": remote["sha"],
             "count": count,
