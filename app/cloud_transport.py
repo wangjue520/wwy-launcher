@@ -363,6 +363,7 @@ def _response_chunk(pending, data):
 class Forward(socketserver.ThreadingTCPServer):
     daemon_threads = True
     request_queue_size = 64
+    HOLD = 25          # 线路断了的时候，网页请求最多等这么多秒再回 503：短暂掉线网页上看不出来
 
     def __init__(self, client, port, local=0, own_link=True):
         self.client = client
@@ -417,7 +418,7 @@ class Forward(socketserver.ThreadingTCPServer):
                         from cloud_mailbox import reply
                         with suppress(OSError):
                             self.request.sendall(reply(503, "text/plain; charset=utf-8",
-                                "云端应用连接已断开，请等待应用启动后刷新。".encode(), ["Cache-Control: no-store"]))
+                                "云端应用的连接断了，启动器正在自动重连。稍等一下再操作即可，不用刷新页面。".encode(), ["Cache-Control: no-store"]))
 
         try:
             super().__init__(("127.0.0.1", local), Handler)
@@ -448,20 +449,51 @@ class Forward(socketserver.ThreadingTCPServer):
             self._next = (i+1) % 4
             self._loads[i] += 1
         try:
-            tr = self.link(i)
-            try:
-                channel = tr.open_channel("direct-tcpip", ("127.0.0.1", self.port), address, timeout=15)
-            except Exception:
-                # No bytes sent yet. Do not close other channels on an active lane.
-                if not self._dial or tr is self.client.get_transport():
-                    raise
-                retry = self.link(i) if not tr.is_active() else self.client.get_transport()
-                channel = retry.open_channel("direct-tcpip", ("127.0.0.1", self.port), address, timeout=15)
+            channel = self._open(i, address)
             with channel:
                 yield channel
         finally:
             with self._web_lock:
                 self._loads[i] -= 1
+
+    def _open(self, i, address):
+        """还没发出任何字节：线路断了就等它连回来（主连接由 Connections.tend 换新，网页线路自己重拨）"""
+        deadline = time.monotonic() + self.HOLD
+        while True:
+            try:
+                tr = self.link(i)
+                try:
+                    return tr.open_channel("direct-tcpip", ("127.0.0.1", self.port), address, timeout=15)
+                except Exception:
+                    # No bytes sent yet. Do not close other channels on an active lane.
+                    if not self._dial or tr is self.client.get_transport():
+                        raise
+                    retry = self.link(i) if not tr.is_active() else self.client.get_transport()
+                    return retry.open_channel("direct-tcpip", ("127.0.0.1", self.port), address, timeout=15)
+            except CloudError:
+                raise
+            except Exception:
+                if self._closed or time.monotonic() >= deadline:
+                    raise
+                time.sleep(1)
+
+    def revive(self, client):
+        """主连接断了以后换上新的：监听的本机端口不动，开着的网页不用刷新、地址也不变"""
+        with self._lane_lock:
+            if self._closed:
+                raise CloudError("通道已关闭")
+            relay, self.ai = getattr(self, "ai", None), None
+            self.client = client
+            if self._lane is not None:
+                self._lane.client = client
+        dial = vars(client).get("_wwy_dial")
+        if dial:
+            self._dial = dial
+            client._wwy_pages = self._web
+        self._web_retry = 0
+        if relay:
+            with suppress(Exception):
+                relay.close()
 
     def answered(self, sock, first):
         if self.front is None:
@@ -483,7 +515,7 @@ class Forward(socketserver.ThreadingTCPServer):
             try:
                 client = self._dial()
             except Exception:
-                self._web_retry = time.monotonic()+30
+                self._web_retry = time.monotonic()+5
                 return self.client.get_transport()
             with self._web_lock:
                 if self._closed:
@@ -499,6 +531,8 @@ class Forward(socketserver.ThreadingTCPServer):
         if getattr(self, "ai", None):
             self.ai.close()
         with self._lane_lock:
+            if self._closed:
+                return
             self._closed = True
             lane, self._lane = self._lane, None
         if lane:

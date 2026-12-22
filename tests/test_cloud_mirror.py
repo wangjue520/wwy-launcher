@@ -244,7 +244,8 @@ class Mirror(unittest.TestCase):
         self.fail.add("mirror_id")
         self.assertTrue(self.req().native)
         self.conn.side_effect = EOFError()
-        self.assertEqual(self.req().status, 503)
+        with mock.patch.object(ct.Forward, "HOLD", 0):       # 不等重连，直接看断线时回什么
+            self.assertEqual(self.req().status, 503)
 
     def test_comfy_delta_and_placement(self):
         self.kind("comfy")

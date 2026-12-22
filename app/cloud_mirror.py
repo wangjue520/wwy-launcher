@@ -98,9 +98,22 @@ def forward(session, iid, client, port, local=0):
         if ports.get(iid) != tunnel.local:
             with suppress(OSError, TypeError):
                 _write(saved, dict(ports, **{iid: tunnel.local}))
+        # 云端端口也记下来：启动器重启后不用等人点「打开」，自己把通道连回原来的本机端口
+        remote = _read(saved.with_name("tunnels.json"))
+        if remote.get(iid) != port:
+            with suppress(OSError, TypeError):
+                _write(saved.with_name("tunnels.json"), dict(remote, **{iid: port}))
     tunnel.front = front(session, iid)
     tunnel.front.attach(tunnel)
     return tunnel
+
+
+def remembered(session):
+    """上次连过的实例：{实例: (本机端口, 云端端口)}"""
+    home = Path(session.home)
+    ports, remote = _read(home/"ports.json"), _read(home/"tunnels.json")
+    return {iid: (ports.get(iid, 0), port) for iid, port in remote.items()
+            if isinstance(port, int) and 0 < port < 65536}
 
 
 def front(session, iid):

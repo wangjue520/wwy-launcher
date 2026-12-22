@@ -321,7 +321,9 @@ class Session:
         if not self.remember:
             self.file.unlink(missing_ok=True)
         self.save()
-        return self.inventory(instances)
+        result = self.inventory(instances)
+        self.links.seed(result.get("items"))     # 上次连着的通道，后台自动连回原来的本机端口
+        return result
 
     @staticmethod
     def read_images(api):
@@ -801,6 +803,14 @@ class Session:
             tunnel = old
             tunnel.kind = kind
         else:
+            released = False
+            if old is not None and old.port != meta["port"]:
+                # 云端应用换了端口：先把旧通道收掉、让出本机端口，新通道才能开在同一个端口上（网页地址不变）
+                released = True
+                if old.client is c:
+                    old.retire()
+                else:
+                    old.close()
             tunnel = self.links.forward(iid, c, meta["port"])
             tunnel.kind = kind
             with self._lock:
@@ -812,7 +822,7 @@ class Session:
             if cancelled:
                 tunnel.retire()
                 self.check()
-            if old:
+            if old and old is not tunnel and not released:
                 if old.client is c:
                     old.retire()
                 else:
@@ -1470,6 +1480,7 @@ def _api_cloud_request(self, op, req=None):
     with _LOCK:
         if getattr(self, "_xgc", None) is None:
             self._xgc = Session(self, _home())
+            self._xgc.links.tend_forever()        # 通道断了自动连回，网页不用刷新
     return self._xgc.request(op, req or {})
 
 
