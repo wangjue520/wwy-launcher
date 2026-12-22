@@ -40,7 +40,8 @@ _OPS = frozenset("""
 """.split()) | cq.OPS
 
 
-_READS = {"log", "refresh", "images", "perf", "tuning", "config_get", "search_plugins", "instance_page"}
+_READS = {"log", "refresh", "images", "perf", "tuning", "config_get", "search_plugins", "instance_page",
+          "model_index"}   # 只读：别因为输出同步等正在进行就被当成「实例正忙」拒绝
 _ACCOUNT = {"login", "logout", "oss", "hf", "modelscope", "relay_method", "favorite", "portal"}
 
 
