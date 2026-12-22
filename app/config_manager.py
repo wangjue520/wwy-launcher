@@ -510,12 +510,17 @@ def resolve_ui_theme(cfg):
          打包的人特意选了别的风格（莱茵、构型……）则原样保留。
     只判断这一次：存下来的是具体的风格 id，之后系统再切深浅色、或者用户在设置里
     另选了风格，都不会再被自动改动。
+
+    系统语言判下来界面是 English 的（海外用户）：默认风格用「液态玻璃 · 剪影」，不跟深浅色走。
     """
     cur = str(cfg.get("ui_theme") or "").strip()
     first = (not cur) or cur == "auto" or (cfg.get("_new_machine") and cur in _DEFAULT_UI_THEMES)
     if not first:
         return False
-    want = "terminal-dark" if system_prefers_dark() else "terminal"
+    if lang_from_locale(system_ui_locale()) == "en":
+        want = "liquid-figure"
+    else:
+        want = "terminal-dark" if system_prefers_dark() else "terminal"
     if want == cur:
         return False
     cfg["ui_theme"] = want

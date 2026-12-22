@@ -36,6 +36,46 @@
   const kindOf=i=>i?.profile?.kind||i?.hint||"";
   const kindName=i=>names[kindOf(i)]||(i?.hint==="other_trainer"?"旧训练器":"自动识别");
   const isOn=i=>i?.status==="running";
+  // ---- 账户余额和还能用多久：按正在计费的实例（运行中的单价 + 关机保留磁盘的单价）算 ----
+  let balance=null, balanceAt=0, balanceBusy=false;
+  const money=v=>"¥"+(Math.round(v*100)/100).toFixed(2);
+  function lasts(hours){
+    if(hours>=48){const d=Math.floor(hours/24);return `${d} 天 ${Math.floor(hours-d*24)} 小时`;}
+    if(hours>=1){const h=Math.floor(hours);return `${h} 小时 ${Math.floor((hours-h)*60)} 分`;}
+    return `${Math.max(0,Math.floor(hours*60))} 分钟`;
+  }
+  function showBalance(){
+    const side=document.getElementById("x-balance"), main=document.getElementById("x-balance-main");
+    if(!side||!main)return;
+    const known=online&&balance!=null;
+    side.hidden=main.hidden=!known;
+    if(!known)return;
+    const rate=items.reduce((sum,i)=>sum+(isOn(i)?(+i.price_per_hour||0):(i.retain?(+i.retain_price||0):0)),0);
+    const running=items.some(isOn), price=+current()?.price_per_hour||0;
+    let short, full, low=balance<=0;
+    if(running&&rate>0){
+      const hours=Math.max(0,balance)/rate;
+      low=hours<2;
+      short=`余额 ${money(balance)} · 还能用 ${lasts(hours)}`;
+      full=`账户余额 ${money(balance)} · 现在每小时扣 ${money(rate)} · 还能用约 ${lasts(hours)}`;
+    }else{
+      short=`余额 ${money(balance)}`;
+      full=price>0&&balance>0?`账户余额 ${money(balance)} · 没有实例在运行 · 开这台能用约 ${lasts(balance/price)}`
+                             :`账户余额 ${money(balance)} · 没有实例在运行`;
+    }
+    side.textContent=short;side.title=full;main.textContent=full;
+    side.classList.toggle("low",low);main.classList.toggle("low",low);
+  }
+  async function loadBalance(force=false){
+    if(!enabled||!online||balanceBusy||document.hidden||(!force&&Date.now()-balanceAt<60000))return;
+    balanceBusy=true;balanceAt=Date.now();
+    try{
+      const r=await App.api.cloud_request("balance",{});
+      if(r?.ok&&typeof r.balance==="number")balance=r.balance;
+    }catch(e){}
+    balanceBusy=false;
+    showBalance();
+  }
   const title=i=>i?.alias||i?.image_name||i?.name||("实例 "+(i?.id||"").slice(-5));
   const stateText=i=>isOn(i)?(i.connected?"通道已连接":"实例已开机"):states[i?.status]||i?.status||"未连接";
   const cloudOp=(op,extra={},quiet=false)=>call(op,{...opts(),...extra},quiet);
@@ -96,6 +136,8 @@
     window.addEventListener("focus",tick);
     document.addEventListener("visibilitychange",tick);
     setInterval(tick,2000);
+    setInterval(()=>loadBalance(),10000);       // 自己限流：一分钟问一次
+    window.addEventListener("focus",()=>loadBalance());
   }
 
   function writeLog(text){
@@ -463,7 +505,7 @@
     nav.before(switches);
     switches.classList.add("x-modes");
     el("summary").hidden=true;
-    nav.insertAdjacentHTML("beforebegin",'<div class="inst-switch" id="x-side" hidden><div class="is-row"><i class="is-dot" id="x-dot"></i></div></div>');
+    nav.insertAdjacentHTML("beforebegin",'<div class="inst-switch" id="x-side" hidden><div class="is-row"><i class="is-dot" id="x-dot"></i></div><div id="x-balance" hidden></div></div>');
     el("side").firstElementChild.append(el("instance"));
     document.getElementById("global-status").insertAdjacentHTML("afterend",'<button type="button" id="x-quick" class="status-pill" hidden><span class="dot"></span><span id="x-quick-text"></span><span id="x-quick-action"></span></button><button type="button" id="x-queue" class="status-pill" hidden title="传输队列"><span class="dot"></span><span id="x-queue-text">传输</span></button>');
     document.body.insertAdjacentHTML("beforeend",'<div id="x-queue-panel" class="card" hidden><div class="xq-title"><b>传输队列</b><span class="xq-sub">每台实例按顺序传，不同实例同时传</span><button class="btn btn-xs" id="x-queue-clear">清除已结束</button><button class="btn btn-xs" id="x-queue-close">关闭</button></div><div id="x-queue-list"></div></div>');
@@ -480,6 +522,7 @@
     <div class="action-row"><button class="btn" id="x-admin">实例管理</button><button class="btn" id="x-create">部署新的实例…</button></div>`);
     const oldCard=el("kind").closest(".card");
     el("cost").append(el("price"));
+    el("cost").insertAdjacentHTML("beforeend",'<div class="hint" id="x-balance-main" hidden></div>');
     el("extra").append(el("inspect"),el("save"));
     el("info").append(el("stats"));
     el("actions").prepend(el("open"),el("release"),el("restart"));
@@ -687,6 +730,8 @@
       el("main").hidden=!online;
       el("login").hidden=online;
       items=r.items||[]; images=r.images||[];savedCurrent=r.current||"";
+      if(!online){balance=null;showBalance();}
+      else loadBalance(true);     // 登录、刷新实例、开关机之后余额和单价都可能变了
       const id=refreshing&&hadItems?prefer:prefer||r.current;
       select("instance", items.length?items.map(i=>[i.id,choice(i)]):[["","暂无实例，请先部署"]]);
       if(items.some(i=>i.id===id))el("instance").value=id;
@@ -861,6 +906,7 @@
     el("wait").disabled=locked;el("boot-minutes").disabled=locked||!el("wait").checked;
   }
   function choose(preserve=false){
+    showBalance();
     const i=current(), p=i?.profile||{};
     if(!preserve){
       el("kind").value=p.kind||(names[i?.hint]?i.hint:"comfy");

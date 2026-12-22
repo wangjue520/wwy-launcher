@@ -26,6 +26,41 @@ class UiThemeAutoTest(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        self._locale("zh-CN")
+
+    def _locale(self, code):
+        p = mock.patch.object(cm, "system_ui_locale", return_value=code)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_english_system_defaults_to_liquid_figure(self):
+        """系统语言是英文（界面判成 English）：默认「液态玻璃 · 剪影」，深浅色都一样；只判断一次。"""
+        for dark in (True, False):
+            with self.subTest(dark=dark):
+                if os.path.exists(self.cfg_path):
+                    os.remove(self.cfg_path)
+                self._locale("en-US")
+                self._dark(dark)
+                cfg = cm.load_config()
+                self.assertEqual((cfg["ui_theme"], cfg["ui_language"]), ("liquid-figure", "en"))
+                self.assertEqual(self._saved()["ui_theme"], "liquid-figure")
+        self._locale("zh-CN")                              # 之后系统换了语言也不再改
+        self.assertEqual(cm.load_config()["ui_theme"], "liquid-figure")
+
+    def test_other_languages_keep_terminal(self):
+        for code in ("zh-CN", "zh-TW", "ja-JP"):
+            with self.subTest(code=code):
+                if os.path.exists(self.cfg_path):
+                    os.remove(self.cfg_path)
+                self._locale(code)
+                self._dark(True)
+                self.assertEqual(cm.load_config()["ui_theme"], "terminal-dark")
+
+    def test_user_choice_survives_english_system(self):
+        with open(self.cfg_path, "w", encoding="utf-8") as f:
+            json.dump({"ui_theme": "terminal"}, f)
+        self._locale("en-US")
+        self.assertEqual(cm.load_config()["ui_theme"], "terminal")
 
     def _dark(self, value):
         p = mock.patch.object(cm, "system_prefers_dark", return_value=value)
