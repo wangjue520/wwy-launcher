@@ -36,7 +36,7 @@ _OPS = frozenset("""
     model_detail model_words model_hash plugins plugin_move bridge plugin list pull upload catalog
     website sync_preference browser_target background_sync sync_stop perf perf_stop status cancel
     config_get config_update tuning modelscope relay_method relay_test images sync_state
-    sync_folder instance_page select_instance mirror_refresh mirror_switch
+    sync_folder instance_page select_instance mirror_refresh mirror_switch balance
 """.split()) | cq.OPS
 
 
@@ -1312,6 +1312,14 @@ class Session:
             return dict(ok=False, error="实例 ID 无效")
         if op == "sync_state":
             return self.sync.snapshot()
+        if op == "balance":        # 只读一个数，不占实例、不进任务列表
+            api = self.api
+            if not api:
+                return dict(ok=False, error="请先登录仙宫云")
+            try:
+                return dict(ok=True, balance=api.balance())
+            except CloudError as exc:
+                return dict(ok=False, error=str(exc))
         if op == "queue_list":
             return self.queue.request(op, req)
         if op in ("cancel", "sync_stop"):

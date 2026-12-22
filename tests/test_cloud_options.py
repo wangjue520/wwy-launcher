@@ -301,6 +301,65 @@ class LocalRegressions(unittest.TestCase):
         self.assertNotIn("VIRTUAL_ENV",env)
         self.assertNotIn("PYTHONHOME",env)
 
+    def test_spare_channel_saves_the_open_round_trip(self):
+        """请求走完后台预开一条通道，下一个请求直接用；预开的失效时读请求换新通道重发，POST 不重发。"""
+        posts=[]
+        class HTTP(http.server.BaseHTTPRequestHandler):
+            protocol_version="HTTP/1.1"
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length","4")
+                self.end_headers()
+                self.wfile.write(b"page")
+            def do_POST(self):
+                posts.append(self.rfile.read(int(self.headers["Content-Length"])))
+                self.send_response(200)
+                self.send_header("Content-Length","2")
+                self.end_headers()
+                self.wfile.write(b"ok")
+            def log_message(self,*args):pass
+        with http.server.ThreadingHTTPServer(("127.0.0.1",0),HTTP) as server:
+            threading.Thread(target=server.serve_forever,daemon=True).start()
+            client=mock.Mock()
+            tr=client.get_transport.return_value
+            tr.is_active.return_value=True
+            opened=[]
+            def open_channel(typ,dest,*a,**kw):
+                opened.append(socket.create_connection(dest))
+                return opened[-1]
+            tr.open_channel.side_effect=open_channel
+            tunnel=ct.Forward(client,server.server_port)
+            def ready():
+                end=time.monotonic()+3
+                while time.monotonic()<end:
+                    with tunnel._web_lock:
+                        if any(tunnel._spares) and not any(tunnel._filling):
+                            return next(x for x in tunnel._spares if x)[0]
+                    time.sleep(.02)
+                self.fail("没有预开通道")
+            try:
+                with ct.requests.Session() as session:
+                    session.trust_env=False
+                    self.assertEqual(session.get(tunnel.url,timeout=8).content,b"page")
+                    first=ready()
+                    self.assertEqual(len(opened),2)                      # 请求用的一条 + 预开的一条
+                    self.assertEqual(session.post(tunnel.url,data=b"x",timeout=8).content,b"ok")
+                    second=ready()
+                    self.assertEqual(len(opened),3)                      # 这次没有现开，用的是预开的那条
+                    self.assertIsNot(first,second)
+                    second.shutdown(socket.SHUT_RDWR)                    # 预开的通道被云端关了
+                    self.assertEqual(session.get(tunnel.url,timeout=8).content,b"page")   # 读请求：换新通道重发
+                    ready().shutdown(socket.SHUT_RDWR)
+                    self.assertEqual(session.post(tunnel.url,data=b"y",timeout=8).status_code,503)   # POST 不重发
+                    self.assertEqual(posts,[b"x"])
+                    self.assertEqual(session.post(tunnel.url,data=b"z",timeout=8).content,b"ok")     # 之后照常
+                spare=ready()
+                tunnel.close()
+                self.assertEqual(spare.fileno(),-1)                      # 关通道时预开的也收掉
+            finally:
+                tunnel.close()
+                server.shutdown()
+
     def test_http_transfer_and_upgrade(self):
         received=[]
         class HTTP(http.server.BaseHTTPRequestHandler):
@@ -318,6 +377,9 @@ class LocalRegressions(unittest.TestCase):
             client=mock.Mock()
             tr=client.get_transport.return_value
             tr.open_channel.side_effect=lambda typ,dest,*a,**kw:socket.create_connection(dest)
+            spare=mock.patch.object(ct.Forward,"SPARE",0)      # 这里数的是「每个请求一条通道」，不算预开的
+            spare.start()
+            self.addCleanup(spare.stop)
             tunnel=ct.Forward(client,server.server_port)
             try:
                 data=os.urandom(600000)

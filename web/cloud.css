@@ -53,6 +53,8 @@ body.x-mode #page-settings.active,body.x-mode #page-deploy.active{columns:auto!i
 #x-switch .x-mode-tab.on::after{transform:none}
 #x-switch .x-mode-tab:focus-visible{outline:1px dashed currentColor;outline-offset:-3px}
 #x-side{padding:6px 8px;margin-bottom:8px}
+#x-balance{font-size:11px;line-height:1.5;opacity:.72;padding:1px 0 0 14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#x-balance.low,#x-balance-main.low{color:#ff8a65;opacity:1}
 #x-side #x-instance{background:transparent;border:none;color:inherit;flex:1;min-width:0;max-width:100%;width:100%;height:25px;font:inherit;font-size:12px;padding:0}
 #x-side #x-instance option{color:#111;background:#fff}
 #x-instance option{background:var(--ink-2);color:#eee}

@@ -111,6 +111,21 @@ class BusyLink(unittest.TestCase):
         self.assertEqual(self.s.tunnels["abc"].kind, "webui")
         self.assertEqual(self.page(url), b"page")
 
+    def test_balance_is_a_plain_read(self):
+        """余额只读一个数：实例正忙也能查，不进任务列表；接口没给数字时报错，不当成 0。"""
+        api = ct.XGC("k")
+        self.s.api = api
+        self.s._tasks["abc"] = self.s.background_task("open", "abc")
+        with mock.patch.object(api, "call", return_value={"balance": 286.9}):
+            self.assertEqual(self.s.request("balance", {}), dict(ok=True, balance=286.9))
+        self.assertEqual(list(self.s._tasks), ["abc"])
+        for bad in ({}, {"balance": None}, {"balance": "12"}, {"balance": True}, {"balance": float("nan")}):
+            with self.subTest(bad=bad), mock.patch.object(api, "call", return_value=bad):
+                self.assertFalse(self.s.request("balance", {})["ok"])
+        self.s._tasks.clear()
+        self.s.api = None
+        self.assertFalse(self.s.request("balance", {})["ok"])
+
     def drop(self):
         tr = self.clients[0].get_transport.return_value
         tr.is_active.return_value = False

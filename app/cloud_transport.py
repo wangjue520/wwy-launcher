@@ -91,6 +91,13 @@ class XGC:
             raise CloudError("仙宫云拒绝请求：" + msg.replace(self.token, "***")[:180])
         return d["data"] if isinstance(d.get("data"), dict) else d
 
+    def balance(self):
+        """账户余额（元）。"""
+        value = self.call("balance").get("balance")
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value or abs(value) == float("inf"):
+            raise CloudError("仙宫云没有返回余额")
+        return float(value)
+
     def instance(self, iid):
         if not re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", iid):
             raise CloudError("请先选择实例")
@@ -126,6 +133,9 @@ def connect(info, pins, save):
             pins[key_id] = policy.value
             save()
         client.get_transport().set_keepalive(25)
+        with suppress(Exception):      # 网页的小请求别被攒包拖住
+            import socket
+            client.get_transport().sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         watch_traffic(client)
         return client
     except Exception:
@@ -364,6 +374,8 @@ class Forward(socketserver.ThreadingTCPServer):
     daemon_threads = True
     request_queue_size = 64
     HOLD = 25          # 线路断了的时候，网页请求最多等这么多秒再回 503：短暂掉线网页上看不出来
+    SPARE = 60         # 预先开好的通道最多留这么多秒（0 = 不预开）。开通道要等云端回一次话，
+                       # 提前开好，网页请求来了直接发，少等一个来回（隔着海时一个来回就是一百多毫秒）
 
     def __init__(self, client, port, local=0, own_link=True):
         self.client = client
@@ -373,6 +385,7 @@ class Forward(socketserver.ThreadingTCPServer):
         self._web_lock = threading.Lock()
         self._locks = [threading.Lock() for _ in self._web]
         self._loads, self._next = [0]*4, 0
+        self._spares, self._filling = [None]*4, [False]*4
         if self._dial:
             client._wwy_pages = self._web
         self._web_retry = 0
@@ -393,26 +406,36 @@ class Forward(socketserver.ThreadingTCPServer):
                     if answered(self.request, first):
                         return
                     self.request.settimeout(None)
-                    with self.server.channel(self.client_address) as ch:
-                        pending = bytearray() if b"\r\nConnection: close\r\n\r\n" in first else None
-                        ch.sendall(first)
-                        while True:
-                            ready, _, _ = select.select([self.request, ch], [], [], 60)
-                            if not ready and getattr(ch, "closed", False):
-                                raise EOFError
-                            for src in ready:
-                                data = src.recv(65536)
-                                if not data:
-                                    if src is ch and not replied:
+                    # 预开的通道万一已经被云端关了：还没收到任何回应、也没转发过别的字节的读请求，
+                    # 换一条新开的通道再发一次。POST 之类不重发（不能让云端把同一件事做两遍）。
+                    again = first.startswith((b"GET ", b"HEAD ")) and first.endswith(b"\r\n\r\n")
+                    for fresh in (False, True):
+                        more, spare = False, []
+                        try:
+                            with self.server.channel(self.client_address, fresh, spare) as ch:
+                                pending = bytearray() if b"\r\nConnection: close\r\n\r\n" in first else None
+                                ch.sendall(first)
+                                while True:
+                                    ready, _, _ = select.select([self.request, ch], [], [], 60)
+                                    if not ready and getattr(ch, "closed", False):
                                         raise EOFError
-                                    return
-                                if src is self.request:
-                                    ch.sendall(data)
-                                else:
-                                    pending, data = _response_chunk(pending, data)
-                                    if data:
-                                        replied = True
-                                        self.request.sendall(data)
+                                    for src in ready:
+                                        data = src.recv(65536)
+                                        if not data:
+                                            if src is ch and not replied:
+                                                raise EOFError
+                                            return
+                                        if src is self.request:
+                                            more = True
+                                            ch.sendall(data)
+                                        else:
+                                            pending, data = _response_chunk(pending, data)
+                                            if data:
+                                                replied = True
+                                                self.request.sendall(data)
+                        except Exception:
+                            if fresh or replied or more or not (again and spare):
+                                raise
                 except Exception:
                     if not replied:
                         from cloud_mailbox import reply
@@ -442,19 +465,73 @@ class Forward(socketserver.ThreadingTCPServer):
             return self._lane
 
     @contextmanager
-    def channel(self, address):
+    def channel(self, address, fresh=False, spare=None):
         # Prefer idle lanes, including when other lanes hold long polls.
         with self._web_lock:
-            i = min(range(4), key=lambda k: (self._loads[k], (k-self._next) % 4))
+            # 一样闲的线路里先挑有备用通道的：一个接一个来的请求都能直接发
+            i = min(range(4), key=lambda k: (self._loads[k], fresh or self._spares[k] is None, (k-self._next) % 4))
             self._next = (i+1) % 4
             self._loads[i] += 1
         try:
-            channel = self._open(i, address)
+            channel = None if fresh else self._spare(i)
+            if spare is not None and channel is not None:
+                spare.append(True)       # 告诉调用方：这条是预开的，可能已经失效
+            channel = channel or self._open(i, address)
+            self._prepare(i)
             with channel:
                 yield channel
         finally:
             with self._web_lock:
                 self._loads[i] -= 1
+
+    def _spare(self, i):
+        """拿这条线路上预先开好的通道；太旧的、已经被关掉的、线路已经断了的不用。"""
+        with self._web_lock:
+            item, self._spares[i] = self._spares[i], None
+        if item is None:
+            return None
+        channel, transport, born = item
+        try:
+            if (time.monotonic()-born < self.SPARE and transport.is_active()
+                    and not getattr(channel, "closed", False) and not getattr(channel, "eof_received", False)):
+                return channel
+        except Exception:
+            pass
+        with suppress(Exception):
+            channel.close()
+        return None
+
+    def _prepare(self, i):
+        """后台给这条线路再开一条备用通道，下一个请求直接用。"""
+        with self._web_lock:
+            if self._closed or self.SPARE <= 0 or self._filling[i] or self._spares[i] is not None:
+                return
+            self._filling[i] = True
+
+        def work():
+            channel = None
+            try:
+                transport = self.link(i)
+                channel = transport.open_channel("direct-tcpip", ("127.0.0.1", self.port), ("127.0.0.1", 0), timeout=15)
+                with self._web_lock:
+                    if not self._closed and self._spares[i] is None:
+                        self._spares[i], channel = (channel, transport, time.monotonic()), None
+            except Exception:
+                pass          # 应用没起来、线路断了：不预开，请求来了照老办法现开
+            finally:
+                with self._web_lock:
+                    self._filling[i] = False
+                if channel is not None:
+                    with suppress(Exception):
+                        channel.close()
+        threading.Thread(target=work, daemon=True, name="cloud-spare").start()
+
+    def _drop_spares(self):
+        with self._web_lock:
+            items, self._spares[:] = [x for x in self._spares if x], [None]*4
+        for channel, _, _ in items:
+            with suppress(Exception):
+                channel.close()
 
     def _open(self, i, address):
         """还没发出任何字节：线路断了就等它连回来（主连接由 Connections.tend 换新，网页线路自己重拨）"""
@@ -491,6 +568,7 @@ class Forward(socketserver.ThreadingTCPServer):
             self._dial = dial
             client._wwy_pages = self._web
         self._web_retry = 0
+        self._drop_spares()
         if relay:
             with suppress(Exception):
                 relay.close()
@@ -539,6 +617,7 @@ class Forward(socketserver.ThreadingTCPServer):
             lane.retire()
         self.shutdown()
         self.server_close()
+        self._drop_spares()
         with self._web_lock:
             clients = self._web[:]
             self._web[:] = [None]*4

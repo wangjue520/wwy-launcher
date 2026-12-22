@@ -244,7 +244,9 @@ class Mirror(unittest.TestCase):
         self.fail.add("mirror_id")
         self.assertTrue(self.req().native)
         self.conn.side_effect = EOFError()
-        with mock.patch.object(ct.Forward, "HOLD", 0):       # 不等重连，直接看断线时回什么
+        for w in range(4):                                   # 预开的通道在真断线时也是断的
+            self.t._spares[w] = None
+        with mock.patch.object(ct.Forward, "HOLD", 0), mock.patch.object(ct.Forward, "SPARE", 0):   # 不等重连，直接看断线时回什么
             self.assertEqual(self.req().status, 503)
 
     def test_comfy_delta_and_placement(self):
