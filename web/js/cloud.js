@@ -6,6 +6,7 @@
   const states={running:"运行中",shutdown:"已关机",stopped:"已关机",booting:"开机中",deploying:"部署中",shutting_down:"关机中",shutdown_backing_up:"正在备份数据",freeze:"已冻结"};
   const presets=[
     ["","其他作者 · 粘贴链接或 ID"],
+    ["adf6f508-73f4-452e-8457-38af32788b2e","WWY ComfyUI"],
     ["9463d4ca-2f86-45cf-b0a3-a81ba6f3b27c","凤希 AI · ComfyUI 创作体系"],
     ["b4be23a3-0ce2-41ce-b06e-e9211ca1b31d","基森 · ComfyUI TouchDesigner"],
     ["de2afed6-3a25-4fcd-87f8-11f537a322d2","Pix 工作室 · 短剧、电商与数字人"]
