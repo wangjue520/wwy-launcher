@@ -40,7 +40,8 @@ _OPS = frozenset("""
 """.split()) | cq.OPS
 
 
-_READS = {"log", "refresh", "images", "perf", "tuning", "config_get", "search_plugins", "instance_page"}
+_READS = {"log", "refresh", "images", "perf", "tuning", "config_get", "search_plugins", "instance_page",
+          "model_index"}   # 只读：别因为输出同步等正在进行就被当成「实例正忙」拒绝
 _ACCOUNT = {"login", "logout", "oss", "hf", "modelscope", "relay_method", "favorite", "portal"}
 
 
@@ -78,6 +79,7 @@ class Session:
         self.bindings = {}
         self.known = {}
         self.labels, self.favorites = {}, {}
+        self.image_kinds = {}   # 镜像 ID -> 应用类型：没起名的镜像靠名字认不出，部署 / 识别过一次就记下来
         self.pins = {}
         self.remember = False
         self.current = ""
@@ -242,7 +244,8 @@ class Session:
             data = json.dumps(dict(token=self.api.token, hf=self.hf, oss=self.oss, bindings=self.bindings,
                                    modelscope=self.modelscope, modelscope_user=self.modelscope_user,
                                    relay_method=self.relay_method,
-                                   pins=self.pins, current=self.current, ai_instances=self.ai_instances, labels=self.labels, favorites=self.favorites)).encode()
+                                   pins=self.pins, current=self.current, ai_instances=self.ai_instances, labels=self.labels, favorites=self.favorites,
+                                   image_kinds=self.image_kinds)).encode()
             tmp = self.file.with_suffix(".tmp")
             tmp.write_bytes(ct.protect(data))
             os.replace(tmp, self.file)
@@ -274,6 +277,7 @@ class Session:
             self.relay_method = "auto"
             self.pins, self.bindings, self.images = {}, {}, []
             self.labels, self.favorites = {}, {}
+            self.image_kinds = {}
             self.remember = False
         self.close_monitor()
 
@@ -310,13 +314,16 @@ class Session:
         self.relay_method = saved.get("relay_method", "auto")
         self.bindings, self.pins = saved.get("bindings", {}), saved.get("pins", {})
         self.labels, self.favorites = saved.get("labels", {}), saved.get("favorites", {})
+        self.image_kinds = {k: v for k, v in (saved.get("image_kinds") or {}).items() if v in ("webui", "comfy")}
         self.bindings = {iid: cc.migrate(p) for iid, p in self.bindings.items()}
         self.current = saved.get("current", "")
         self.ai_instances = saved.get("ai_instances", {})
         if not self.remember:
             self.file.unlink(missing_ok=True)
         self.save()
-        return self.inventory(instances)
+        result = self.inventory(instances)
+        self.links.seed(result.get("items"))     # 上次连着的通道，后台自动连回原来的本机端口
+        return result
 
     @staticmethod
     def read_images(api):
@@ -374,7 +381,8 @@ class Session:
             item["sync_default"] = str(cloud_folders.default(self.home, i["id"]))
             im = images.get(i.get("image_id"), {})
             item["image_name"] = im.get("name") or i.get("image_name") or i.get("public_image") or ""
-            item["hint"] = image_kind(im) or image_kind({"name":item["image_name"] or item.get("name")})
+            item["hint"] = (image_kind(im) or image_kind({"name":item["image_name"] or item.get("name")})
+                            or self.image_kinds.get(i.get("image_id"), ""))
             iid = i["id"]
             item["profile"] = cc.migrate(self.bindings.get(iid, {}))
             if not item["profile"] and i.get("image_id") == TRAINER:
@@ -407,7 +415,16 @@ class Session:
 
     def public_images(self):
         return [dict({k: i.get(k) for k in ("id", "name", "original_owner", "size", "status")},
-                     hint=image_kind(i)) for i in self.images]
+                     hint=image_kind(i) or self.image_kinds.get(i.get("id"), ""),
+                     unnamed=not str(i.get("name") or "").strip() or i.get("name") == i.get("id"))
+                for i in self.images]
+
+    def learn_image(self, image, kind):
+        """记住这个镜像是什么应用（只记 WebUI / ComfyUI；训练器靠固定镜像 ID 认）"""
+        if image and kind in ("webui", "comfy") and image not in (BASE, TRAINER) and self.image_kinds.get(image) != kind:
+            self.image_kinds[image] = kind
+            with suppress(OSError):
+                self.save()
 
     def ready(self, tunnel, item, unknown=False):
         """unknown: what to answer when the check itself could not be completed."""
@@ -501,7 +518,7 @@ class Session:
             old = self.local_profile(iid)
         kind = req.get("kind") or old.get("kind") or self.known.get(iid, {}).get("hint")
         img = info.get("image_id")
-        hint = image_kind(next((im for im in self.images if im.get("id") == img), {}))
+        hint = image_kind(next((im for im in self.images if im.get("id") == img), {})) or self.image_kinds.get(img, "")
         if hint == "other_trainer":
             raise CloudError("此实例是旧训练器，请使用指定的 WWY LoRA 训练器镜像")
         if (kind == "trainer") != (img == TRAINER or (not img and old.get("kind") == "trainer")):
@@ -564,6 +581,8 @@ class Session:
                     raise CloudError("新实例已有操作在进行，请刷新后连接")
                 task.iid = iid
                 self._tasks[iid] = self._tasks.pop("deploy")
+                # 刚部署的实例就是用户接下来要用的：直接设为当前实例（SSH 晚通也一样）
+                self.current = iid
             if not self.current:
                 self.current = iid
             if not profile.get("auto_kind"):
@@ -602,7 +621,14 @@ class Session:
             raise CloudError("实例启动超时，请刷新核对，避免重复部署")
         if profile.get("image") and info.get("image_id") and info["image_id"] != profile["image"]:
             raise CloudError("镜像 ID 与部署请求不符，未执行远程操作")
-        for attempt in range(10):
+        # 实例显示「运行中」以后 SSH 有时要好几分钟才通（实测 1～8 分钟，镜像里的应用往往先起来）。
+        # 最多等 SSH_WAIT 秒；等了一阵还没通，先把镜像服务的网页打开让用户先用，SSH 通了再接上文件联动。
+        started = time.monotonic()
+        opened = False
+        url = info.get("web_url") or ""
+        host = urlsplit(url).hostname or ""
+        web_ok = kind != "webui" and url.startswith("https://") and host.endswith((".x-gpu.com", ".xiangongyun.com"))
+        while True:
             try:
                 self.links.acquire(dict(info,id=iid))
                 break
@@ -610,20 +636,24 @@ class Session:
                 self.check()
                 if "指纹" in str(e):
                     raise
-                if attempt == 9:
-                    url = info.get("web_url") or ""
-                    host = urlsplit(url).hostname or ""
-                    if kind != "webui" and url.startswith("https://") and host.endswith((".x-gpu.com", ".xiangongyun.com")):
-                        self.check()
-                        with self._lock:
-                            foreground = self.current == iid
-                        if foreground:
+                waited = time.monotonic() - started
+                with self._lock:
+                    foreground = self.current == iid
+                if web_ok and foreground and not opened and waited >= SSH_OPEN_WEB_AFTER:
+                    opened = True
+                    self.owner.open_url(url)
+                if waited >= SSH_WAIT:
+                    if web_ok:
+                        if foreground and not opened:
                             self.owner.open_url(url)
                         return dict(connected=False, app_ready=None, launched=False,
                                     cmd_args=cc.preview(profile), restart_needed=bool(profile.get("config")),
-                                    message="SSH 不可用，已打开镜像服务地址，文件联动暂不可用" if foreground else "后台实例 SSH 不可用，请选中后重试")
-                    raise CloudError("SSH 连接失败，请检查实例的密码登录与 SSH 地址") from None
-                self.wait(5)
+                                    message=("SSH 等了 %d 分钟还没通，已打开镜像服务地址，文件联动暂不可用；"
+                                             "稍后选中这个实例点「连接」再试" % (SSH_WAIT // 60)))
+                    raise CloudError("SSH 等了 %d 分钟还没连上，请检查实例的密码登录与 SSH 地址" % (SSH_WAIT // 60)) from None
+                self.report("实例 %s · 等 SSH 就绪（刚开机的实例有时要几分钟）· 已等 %d 秒%s" % (
+                    iid[-5:], waited, "，已先打开网页" if opened else ""))
+                self.wait(8)
                 info = self.links.info(iid, fresh=True)
                 if info["status"] != "running":
                     raise CloudError("实例未运行") from None
@@ -639,6 +669,7 @@ class Session:
                 kind=detected
             with self._lock:
                 self.bindings[iid] = dict(profile)
+                self.learn_image(info.get("image_id"), kind)
                 self.save()
         if kind == "webui" and profile.get("bootstrap"):
             ct.remote(c, self.report, "forge")
@@ -772,6 +803,14 @@ class Session:
             tunnel = old
             tunnel.kind = kind
         else:
+            released = False
+            if old is not None and old.port != meta["port"]:
+                # 云端应用换了端口：先把旧通道收掉、让出本机端口，新通道才能开在同一个端口上（网页地址不变）
+                released = True
+                if old.client is c:
+                    old.retire()
+                else:
+                    old.close()
             tunnel = self.links.forward(iid, c, meta["port"])
             tunnel.kind = kind
             with self._lock:
@@ -783,7 +822,7 @@ class Session:
             if cancelled:
                 tunnel.retire()
                 self.check()
-            if old:
+            if old and old is not tunnel and not released:
                 if old.client is c:
                     old.retire()
                 else:
@@ -964,6 +1003,8 @@ class Session:
                 if not cloud_gpu.reserve(self, spec, req.get("request_id"), options(req)):
                     return dict(ok=False, error="相同部署正在进行，请勿重复提交", busy_iid="deploy")
             profile = dict(options(req), image=spec["image"], bootstrap=spec["image"] == BASE)
+            with self._lock:
+                self.learn_image(spec["image"], req.get("kind"))
             iid = self.submit_deploy(spec, bool(req.get("wait_gpu")), pick_gpus(req), wait_minutes(req))
             if not iid:
                 raise CloudError("部署未返回实例 ID，请先刷新，避免重复扣费")
@@ -1178,7 +1219,7 @@ class Session:
         if op == "install_addon":
             return files.addon(req["path"], req["addon"])
         if op == "model_index":
-            result = files.call("list", dir=files.directory("models"), ext=cf.MODEL, limit=5000)
+            result = files.call("list", dir=files.directory("models"), ext=cf.MODEL, limit=5000, links=True)
             return {"entries": result["files"], "directory": files.directory("models"),
                     "key":str(self.home/"models"/iid)}
         if op in ("model_detail","model_words","model_hash"):
@@ -1240,6 +1281,11 @@ class Session:
         if op == "pull":
             return files.fetch(req["group"], req["rel"], req["local"])
         if op == "upload":
+            if req.get("bundle") and len(req["paths"]) > 1:
+                result = files.upload_bundle(req["paths"], req["role"])
+                skipped = len(result.get("skipped") or [])
+                return dict(message=f"传输完成 · {len(result.get('saved') or [])} 个文件"
+                            + (f"（{skipped} 个云端已有，跳过）" if skipped else "") + " · " + root)
             for path in req["paths"]:
                 files.upload(path, req["role"])
         elif op == "catalog":
@@ -1416,6 +1462,10 @@ class Session:
                         self._sends.cv.notify_all()
 
 
+SSH_WAIT = 12 * 60          # 实例运行后最多等 SSH 这么久
+SSH_OPEN_WEB_AFTER = 90     # SSH 这么久还没通，先打开镜像服务网页
+
+
 def _home():
     return Path(APP_DIR)/"launcher_data"/"cloud"
 
@@ -1430,6 +1480,7 @@ def _api_cloud_request(self, op, req=None):
     with _LOCK:
         if getattr(self, "_xgc", None) is None:
             self._xgc = Session(self, _home())
+            self._xgc.links.tend_forever()        # 通道断了自动连回，网页不用刷新
     return self._xgc.request(op, req or {})
 
 

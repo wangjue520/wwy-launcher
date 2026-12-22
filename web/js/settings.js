@@ -236,6 +236,65 @@
     catch (e) { el.textContent = "检测失败：" + e.message; el.dataset.status = "bad"; }
   }
 
+  /* ---------- 启动器设置页：打开网页用的浏览器（全局） ---------- */
+  const Browser = {
+    state: null,
+
+    status(text, status) {
+      const el = $("#s-browser-status");
+      el.textContent = text || "";
+      el.dataset.status = status || "";
+    },
+
+    // 下拉框的值：system / embedded / path:<exe> / pick（弹文件框自己选）
+    render(r) {
+      this.state = r;
+      const sel = $("#s-browser");
+      const list = (r.browsers || []).slice();
+      const cur = r.path || "";
+      if (cur && !list.some((b) => b.path.toLowerCase() === cur.toLowerCase())) {
+        list.push({ name: cur.split(/[\\/]/).pop(), path: cur });
+      }
+      const opt = (value, text, disabled) =>
+        `<option value="${App.esc(value)}"${disabled ? " disabled" : ""}>${App.esc(text)}</option>`;
+      sel.innerHTML = opt("system", "系统默认浏览器")
+        + opt("embedded", "启动器内置浏览器" + (r.embedded_ok ? "" : "（这台电脑不支持）"), !r.embedded_ok)
+        + list.map((b) => opt("path:" + b.path, "指定浏览器：" + b.name)).join("")
+        + opt("pick", "指定浏览器：自己选 exe 文件…");
+      sel.value = r.mode === "custom" && cur ? "path:" + cur : (r.mode === "embedded" ? "embedded" : "system");
+      if (!sel.value) sel.value = "system";
+      this.status(r.status, r.mode !== r.effective ? "warn" : (r.mode === "system" ? "" : "ok"));
+    },
+
+    async load(refresh) {
+      try {
+        const r = await App.api.page_browser_get(!!refresh);
+        if (r && r.ok) this.render(r);
+      } catch (e) { this.status("读取浏览器设置失败：" + e.message, "bad"); }
+    },
+
+    async change() {
+      let v = $("#s-browser").value;
+      try {
+        if (v === "pick") {
+          const p = await App.api.page_browser_pick();
+          if (!p || !p.path) { if (this.state) this.render(this.state); return; }   // 取消：下拉框回到原来的选项
+          v = "path:" + p.path;
+        }
+        const r = v.startsWith("path:")
+          ? await App.api.page_browser_set("custom", v.slice(5))
+          : await App.api.page_browser_set(v, "");
+        if (r && r.ok === false) {
+          if (this.state) this.render(this.state);
+          this.status(r.error, "bad");
+          return;
+        }
+        this.render(r);
+        App.toast("已保存。正在运行的 WebUI / ComfyUI 下次启动时按新设置打开", "ok");
+      } catch (e) { this.status("保存失败：" + e.message, "bad"); }
+    },
+  };
+
   /* ---------- 启动器设置页：网络代理（全局，不分实例） ---------- */
   function proxyStatus(text, status) {
     const el = $("#s-proxy-status");
@@ -247,9 +306,19 @@
     try {
       const r = await App.api.proxy_get();
       $("#s-proxy-on").checked = !!r.enabled;
+      $("#s-proxy-auto").checked = r.auto !== false;
       $("#s-proxy-url").value = r.url || "";
-      proxyStatus(r.status, r.enabled ? "ok" : "");
+      proxyStatus(r.status, r.using ? "ok" : "");
     } catch (e) { proxyStatus("读取代理设置失败：" + e.message, "bad"); }
+  }
+
+  async function saveProxyAuto() {
+    const on = $("#s-proxy-auto").checked;
+    try {
+      const r = await App.api.proxy_auto_set(on);
+      if (r && r.ok === false) { proxyStatus(r.error, "bad"); return; }
+      proxyStatus(r.status, "");       // 检测结果稍后走 settings/proxy_status 事件
+    } catch (e) { proxyStatus("保存失败：" + e.message, "bad"); }
   }
 
   async function saveProxy() {
@@ -258,7 +327,7 @@
       const r = await App.api.proxy_set(on, $("#s-proxy-url").value);
       if (r && r.ok === false) { proxyStatus(r.error, "bad"); return; }
       if (r.url) $("#s-proxy-url").value = r.url;
-      proxyStatus(r.status, on ? "ok" : "");
+      proxyStatus(r.status, r.using ? "ok" : "");
       App.toast(on ? "代理已开启。已经在运行的 WebUI / ComfyUI 重启后生效" : "代理已关闭", "ok");
     } catch (e) { proxyStatus("保存失败：" + e.message, "bad"); }
   }
@@ -610,9 +679,18 @@
       if (ms) $("#s-mirror-status").textContent = (typeof ms === "string") ? ms : (ms.text || "");
       $("#s-mirror-redetect").addEventListener("click", redetectMirror);
 
+      Browser.load();
+      $("#s-browser").addEventListener("change", () => Browser.change());
+      $("#s-browser-refresh").addEventListener("click", () => Browser.load(true));
+
       loadProxy();
       $("#s-proxy-save").addEventListener("click", saveProxy);
       $("#s-proxy-on").addEventListener("change", saveProxy);
+      $("#s-proxy-auto").addEventListener("change", saveProxyAuto);
+      App.on("settings", "proxy_status", (e) => {
+        $("#s-proxy-auto").checked = e.auto !== false;
+        proxyStatus(e.status, e.using ? "ok" : "");
+      });
       $("#s-proxy-test").addEventListener("click", testProxy);
 
       App.on("settings", "mirror_status", (e) => {
@@ -639,6 +717,27 @@
           // 新风格有开屏动画就播一遍（没有的风格开屏会直接移除自己）
           if (window.WWYSplashReplay) window.WWYSplashReplay();
         });
+      }
+
+      // 界面语言：选项是各语言自己的名字（不翻译）；切换立即生效，保存走 update_config
+      // （后端记下「用户选的」，以后不再按系统语言自动改）
+      const langSel = $("#s-ui-lang");
+      if (window.WWYI18N && langSel) {
+        langSel.innerHTML = "";
+        window.WWYI18N.langs().forEach((l) => {
+          const o = document.createElement("option");
+          o.value = l.id;
+          o.textContent = l.label;
+          langSel.appendChild(o);
+        });
+        langSel.value = window.WWYI18N.lang();
+        langSel.addEventListener("change", async () => {
+          const lang = langSel.value;
+          window.WWYI18N.set(lang);
+          App.cfg.ui_language = lang;
+          try { await App.api.update_config({ ui_language: lang }); } catch (e) { /* 存不上也先用着 */ }
+        });
+        window.WWYI18N.onChange((lang) => { langSel.value = lang; });
       }
 
       Updater.init(state);

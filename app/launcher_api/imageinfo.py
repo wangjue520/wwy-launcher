@@ -437,11 +437,57 @@ def _api_mirror_status_text(self):
     return "当前：尚未检测，首次下载时会自动检测一次"
 
 
+def _proxy_public(self):
+    import proxy_manager as pm
+    st = pm.auto_state()
+    using = pm.effective(self.cfg)
+    return {"enabled": bool(self.cfg.get("proxy_enabled")), "url": self.cfg.get("proxy_url", ""),
+            "auto": bool(self.cfg.get("proxy_auto", True)), "auto_state": st["state"], "auto_url": st["url"],
+            "auto_label": st["label"], "using": using, "status": pm.describe(self.cfg)}
+
+
+def _proxy_autodetect_now(self):
+    """在调用方的线程里检测一次本机的梯子并推给界面。用上 / 撤掉代理后，GitHub 能不能直连、
+    该不该走镜像的结论都会变，清掉缓存下次联网重新探测。"""
+    import proxy_manager as pm
+    st = pm.refresh_auto(self.cfg, log=lambda t: print(t, flush=True))
+    if st.get("changed"):
+        with self._cfg_lock:
+            self.cfg["mirror_detected"] = ""
+            self.cfg["github_mirror_detected"] = ""
+        self._emit("settings", "mirror_status", ok=True, text=self._mirror_status_text())
+    self._emit("settings", "proxy_status", **_proxy_public(self))
+    return st
+
+
+def _api_proxy_autodetect(self):
+    """后台检测本机的梯子（启动时调一次；设置页勾选「自动检测」时也调）"""
+    import proxy_manager as pm
+    if not pm.auto_enabled(self.cfg):
+        return {"ok": True, "skipped": True}
+    self._spawn(lambda: _proxy_autodetect_now(self), name="proxy-autodetect")
+    return {"ok": True}
+
+
+def _api_proxy_auto_set(self, on):
+    """开 / 关「没填代理时自动检测本机的梯子」"""
+    import proxy_manager as pm
+    with self._cfg_lock:
+        self.cfg["proxy_auto"] = bool(on)
+        try:
+            cm.save_config(self.cfg)
+        except OSError as e:
+            return {"ok": False, "error": f"设置没保存上：{e}"}
+    self._spawn(lambda: _proxy_autodetect_now(self), name="proxy-autodetect")   # 关掉时这一步负责把自动用上的撤掉
+    return dict(_proxy_public(self), ok=True, status="正在检测本机的梯子…" if pm.auto_enabled(self.cfg) else pm.describe(self.cfg))
+
+
 def _api_redetect_network(self):
     """重新探测网络环境（线程里跑，探测要约 6 秒）"""
     def work():
         try:
             import mirror_manager as mm
+            _proxy_autodetect_now(self)      # 先看梯子：用不用得上代理决定了后面「能不能直连」的结论
             self.cfg["mirror_detected"] = ""
             self.cfg["github_mirror_detected"] = ""
             result = mm.detect_network_environment()
@@ -456,9 +502,7 @@ def _api_redetect_network(self):
 
 
 def _api_proxy_get(self):
-    import proxy_manager as pm
-    return {"ok": True, "enabled": bool(self.cfg.get("proxy_enabled")),
-            "url": self.cfg.get("proxy_url", ""), "status": pm.describe(self.cfg)}
+    return dict(_proxy_public(self), ok=True)
 
 
 def _api_proxy_set(self, enabled, url):
@@ -487,7 +531,10 @@ def _api_proxy_set(self, enabled, url):
             pass
     if changed:
         self._emit("settings", "mirror_status", ok=True, text=self._mirror_status_text())
-    return {"ok": True, "url": url, "status": pm.describe(self.cfg)}
+        if pm.auto_enabled(self.cfg):
+            # 刚把手填的代理关了：轮到自动检测接手，结果走 settings/proxy_status 事件
+            self._spawn(lambda: _proxy_autodetect_now(self), name="proxy-autodetect")
+    return dict(_proxy_public(self), ok=True, url=url)
 
 
 def _api_proxy_test(self, url):
@@ -929,6 +976,8 @@ API = {
     "_mirror_status_text": _api_mirror_status_text,
     "redetect_network": _api_redetect_network,
     "proxy_get": _api_proxy_get,
+    "proxy_autodetect": _api_proxy_autodetect,
+    "proxy_auto_set": _api_proxy_auto_set,
     "proxy_set": _api_proxy_set,
     "proxy_test": _api_proxy_test,
     "meta_load": _api_meta_load,

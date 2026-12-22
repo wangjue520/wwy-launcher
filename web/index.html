@@ -11,6 +11,7 @@
 <link rel="stylesheet" href="themes/bauform-base.css">
 <link rel="stylesheet" href="themes/endfield-splash.css">
 <link rel="stylesheet" href="cloud.css">
+<link rel="stylesheet" href="i18n/i18n.css">
 </head>
 <body>
 
@@ -159,7 +160,7 @@
 
         <div class="console-wrap">
           <div class="console-head"><span>运行日志</span><span class="console-btns"><button class="btn btn-xs" id="launch-diag" title="分析运行日志里的报错，给出解决办法和一键修复">诊断<em class="dg-badge" id="launch-diag-badge" hidden></em></button><button class="btn btn-xs" id="launch-log-clear">清空</button></span></div>
-          <pre class="console" id="launch-log"></pre>
+          <pre class="console" id="launch-log" data-i18n-skip></pre>
         </div>
       </section>
 
@@ -341,7 +342,7 @@
                 </div>
                 <div class="form-grid link-form">
                   <label>端口</label>
-                  <div class="row"><input type="text" id="link-port" style="max-width:110px"><button class="btn btn-xs" id="link-port-save">应用</button></div>
+                  <div class="row"><input type="text" id="link-port" style="max-width:110px"><button class="btn btn-xs" id="link-port-save" data-i18n="应用（按钮：让设置生效）">应用</button></div>
                   <label>本机地址</label><span class="hint" id="link-ips">—</span>
                   <label>已连接</label><span class="hint" id="link-clients">暂无</span>
                 </div>
@@ -369,6 +370,11 @@
           <div class="card-title">多实例<span class="card-title-hint">同时管理多个 ComfyUI / WebUI；只用一个的话不用管</span></div>
           <label class="chk-row"><input type="checkbox" id="s-multi"><i></i><span>显示多实例功能（实例切换、实例管理页、共享模型库）。添加第二个实例后会自动打开</span></label>
           <div class="hint" id="s-multi-hint"></div>
+        </div>
+
+        <div class="card" id="lang-card">
+          <div class="card-title">界面语言 · Language<span class="card-title-hint">切换后立即生效。首次启动时按 Windows 的显示语言自动选一次，之后以这里的选择为准</span></div>
+          <select id="s-ui-lang" data-i18n-skip></select>
         </div>
 
         <div class="card">
@@ -425,11 +431,28 @@
           <div class="hint">打开后整个文件夹换目录、换盘符、拷到别的电脑都能直接用：启动器按自己现在的位置找实例。只有放在启动器文件夹里面、或者和启动器文件夹并排放的目录（比如 <code>..\ComfyUI</code>）才会存成相对路径，别处的照旧存完整路径。拷到别的电脑时只清掉 Civitai / liblib / AI 诊断的 Key 和网络检测结果，实例保留。</div>
         </div>
 
+        <div class="card" id="browser-card">
+          <div class="card-title">打开网页用的浏览器<span class="card-title-hint">WebUI / ComfyUI / LoRA 训练器的页面用哪个浏览器打开</span></div>
+          <div class="form-grid">
+            <label>浏览器</label>
+            <select id="s-browser"><option value="system">系统默认浏览器</option></select>
+          </div>
+          <div class="row" style="align-items:center">
+            <span class="hint" id="s-browser-status"></span>
+            <button class="btn" id="s-browser-refresh">重新查找</button>
+          </div>
+          <div class="hint">选「指定浏览器」后，启动器打开的所有网页都用它，WebUI / ComfyUI 里的插件自己开的网页也会跟着用。选「启动器内置浏览器」后，出图页面开在启动器自己的窗口里（同一个地址只开一个窗口，再点「打开」是把它调到前面），页面里点开的外部链接仍交给系统默认浏览器。两种情况下 WebUI / ComfyUI 自己的「启动后自动打开浏览器」都由启动器接管，不会再用系统默认浏览器多开一个。已经在运行的实例下次启动时按新设置来。</div>
+        </div>
+
         <div class="card">
           <div class="card-title">网络代理<span class="card-title-hint">所有实例共用，不分实例</span></div>
           <label class="chk-row">
             <input type="checkbox" id="s-proxy-on"><i></i>
             <span>使用代理（WD14 下模型、插件、pip 和启动的 WebUI / ComfyUI 都走它）</span>
+          </label>
+          <label class="chk-row">
+            <input type="checkbox" id="s-proxy-auto" checked><i></i>
+            <span>没填代理时，自动检测本机正在运行的梯子并使用（推荐）</span>
           </label>
           <div class="form-grid">
             <label>代理地址</label>
@@ -441,7 +464,7 @@
             <button class="btn" id="s-proxy-test">测试连接</button>
           </div>
           <div class="hint" id="s-proxy-result" hidden></div>
-          <div class="hint">开着代理软件、浏览器能上 HuggingFace，但 WD14 还是下不了模型？多半是代理软件没开 TUN/增强模式，命令行程序不走它。在这里填上代理软件的 HTTP 端口即可，效果等同于在 ComfyUI 启动脚本里写 <code>set HTTPS_PROXY=http://127.0.0.1:7890</code>。启动器马上生效；已经在运行的 WebUI / ComfyUI 要重启一次才会用上。</div>
+          <div class="hint">开着代理软件、浏览器能上 HuggingFace，但 WD14 还是下不了模型？多半是代理软件没开 TUN/增强模式，命令行程序不走它。开着「自动检测」时不用管端口：启动器会找 Windows 系统代理和 Clash / v2rayN / NekoBox 等梯子监听的端口，确认真能通过它打开 GitHub 才用，梯子关了会自动改回直连；启动时、点「重新检测网络环境」时各查一次。想固定用某个端口，就勾「使用代理」手填，手填的优先，效果等同于在 ComfyUI 启动脚本里写 <code>set HTTPS_PROXY=http://127.0.0.1:7890</code>。启动器马上生效；已经在运行的 WebUI / ComfyUI 要重启一次才会用上。</div>
         </div>
 
         <div class="card" id="activity-settings-card">
@@ -1324,6 +1347,7 @@
 <div id="toasts"></div>
 
 <script src="js/current_theme.js"></script>
+<script src="js/i18n.js"></script>
 <script src="js/themes.js"></script>
 <script src="media/vector-splash.js"></script>
 <script src="js/vector-scene.js"></script>

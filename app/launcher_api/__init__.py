@@ -23,7 +23,7 @@ _emit() -> window.App.onEvent({scope, type, ...}) 推送给前端。
   deploy        环境部署（Forge 系）      deploy_comfy  共享缓存 / 实例登记 / ComfyUI 部署
   amd           A 卡 ROCm                 instances     实例管理
   outputs       输出管理器                civitai       Civitai / LiblibAI 下载
-  browser       内置浏览器逛 C 站
+  browser       内置浏览器逛 C 站         pagebrowser   打开网页用哪个浏览器
   h3            H3 视频模型下载           catalog       常用模型一键下载
   models        模型管理                  library       共享模型库 / LoRA 自动整理
   plugins       插件管理                  versions      本体版本管理
@@ -51,6 +51,7 @@ from launcher_api import instances
 from launcher_api import outputs
 from launcher_api import civitai
 from launcher_api import browser
+from launcher_api import pagebrowser
 from launcher_api import h3
 from launcher_api import catalog
 from launcher_api import models
@@ -72,7 +73,7 @@ from launcher_api import labs
 from launcher_api.core import LauncherApi
 
 MODULES = (
-    common, core, deploy, deploy_comfy, amd, instances, outputs, civitai, browser, h3, catalog, models, library,
+    common, core, deploy, deploy_comfy, amd, instances, outputs, civitai, browser, pagebrowser, h3, catalog, models, library,
     plugins, versions, trainer, wd14, vlm, imageinfo, send, selfupdate, perf, diag, link, cloud, pack, labs,
 )
 

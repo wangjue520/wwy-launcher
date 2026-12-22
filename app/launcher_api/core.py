@@ -568,6 +568,10 @@ class LauncherApi:
         fixed = []
         if isinstance(changes, dict):
             with self._cfg_lock:
+                if "ui_language" in changes:   # 用户在设置里选的语言：记下来源，以后不再按系统自动改
+                    changes = dict(changes)
+                    if not cm.set_ui_language(self.cfg, changes.pop("ui_language")):
+                        pass                   # 不认识的语言值：忽略
                 self.cfg.update(changes)
                 # 换了根目录（一键启动页的输入框走的就是这里）→ 按新目录重新认定当前实例类型
                 if "webui_root" in changes:
@@ -626,13 +630,22 @@ class LauncherApi:
         except Exception as e:
             return {"ok": False, "error": str(e), "path": ""}
 
+    def _tr_types(self, types):
+        """选文件对话框的文件类型说明按界面语言翻译（对话框是系统原生的，不经过网页翻译）"""
+        try:
+            import ui_i18n
+            lang = ui_i18n.lang_of(self.cfg)
+            return tuple(ui_i18n.tr(t, lang) for t in types)
+        except Exception:
+            return tuple(types)
+
     def choose_files(self, types=None, multiple=True):
         """通用选文件：types 形如 ["模型文件 (*.onnx;*.csv)", "所有文件 (*.*)"]"""
         try:
             import webview
             res = self._window.create_file_dialog(
                 webview.OPEN_DIALOG, allow_multiple=multiple,
-                file_types=tuple(types or ("所有文件 (*.*)",)))
+                file_types=self._tr_types(types or ("所有文件 (*.*)",)))
             return {"ok": True, "paths": list(res) if res else []}
         except Exception as e:
             return {"ok": False, "error": str(e), "paths": []}
@@ -646,7 +659,7 @@ class LauncherApi:
                          "图片文件 (*.png;*.jpg;*.jpeg;*.webp;*.bmp)",
                          "视频文件 (*.mp4;*.mkv;*.webm;*.mov)", "所有文件 (*.*)")
             res = self._window.create_file_dialog(
-                webview.OPEN_DIALOG, allow_multiple=multiple, file_types=types)
+                webview.OPEN_DIALOG, allow_multiple=multiple, file_types=self._tr_types(types))
             return {"ok": True, "paths": list(res) if res else []}
         except Exception as e:
             return {"ok": False, "error": str(e), "paths": []}
@@ -661,11 +674,22 @@ class LauncherApi:
                 return {"ok": True, "deduped": True}
             self._last_open_url = url
             self._last_open_url_ts = now
+        # 用哪个浏览器由设置决定（系统默认 / 指定的浏览器 / 启动器内置浏览器），见 browser_open
+        via, error = "", ""
         try:
-            webbrowser.open(url)
-        except Exception:
-            pass
-        return {"ok": True}
+            import browser_open
+            via = browser_open.open_page(self, url)
+        except Exception as e:
+            print(f"[浏览器] 按设置打开 {url} 失败（{type(e).__name__}: {e}），改用系统默认浏览器", flush=True)
+            try:
+                via = "system" if webbrowser.open(url) else ""
+            except Exception as e2:
+                error = str(e2)
+        if via:
+            return {"ok": True, "via": via}
+        with self._open_lock:       # 没打开成：别让「1.5 秒内同一网址不重复开」挡住用户马上再点一次
+            self._last_open_url = None
+        return {"ok": False, "error": "打不开浏览器" + (f"：{error}" if error else "（系统里没有可用的默认浏览器）")}
 
     def open_tutorial(self):
         """启动器设置 →「关于 · 交流」：用系统默认程序打开随启动器附带的图文教程 PDF"""

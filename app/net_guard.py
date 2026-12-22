@@ -135,6 +135,14 @@ def _source(proxy):
     """(来源说明, 怎么改)"""
     p = _norm_proxy(proxy)
     if p and p == _launcher_proxy():
+        try:
+            import proxy_manager as pm
+            auto = pm.auto_state()["url"] == p
+        except Exception:
+            auto = False
+        if auto:
+            return ("启动器自动检测到的梯子",
+                    "梯子可能刚关掉、换了端口或节点不通；到启动器「设置 → 下载加速」点「重新检测网络环境」")
         return "启动器设置里的网络代理", "到启动器「设置 → 网络代理」把端口改成梯子实际的 HTTP / 混合端口，或者关掉"
     if p in _env_proxy_vars():
         return ("系统环境变量里的代理（HTTPS_PROXY / HTTP_PROXY）",

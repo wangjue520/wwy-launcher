@@ -14,6 +14,14 @@ def connection_error(exc):
     return isinstance(exc, (ConnectionError, EOFError, TimeoutError)) or type(exc).__module__.startswith("paramiko")
 
 
+class Remembered:
+    """启动器重启前连着的通道，只剩端口号：没有监听口，连回去时按这个本机端口重新开。"""
+    kind = ai = None
+
+    def __init__(self, local, port):
+        self.local, self.port = local, port
+
+
 class Connections:
     TTL = 60
 
@@ -26,7 +34,8 @@ class Connections:
         self.generations = {}
         self.epochs = {}
         self.gates = {}
-        self.lost = {}
+        self.lost = {}            # 断了线、等着连回去的通道：监听的本机端口还开着（重启后补上的只有端口号）
+        self.retry = {}           # 实例 -> (下次什么时候再试, 已经试了几次)
         self.downloads = {}
 
     def pool(self, iid, client):
@@ -90,26 +99,37 @@ class Connections:
                 self.clients.pop(iid, None)
             else:
                 client = None
+            gone = suspended = None
             if failed is None:
-                self.lost.pop(iid, None)
+                gone = self.lost.pop(iid, None)
+                self.retry.pop(iid, None)
             if failed is None or (tunnel and tunnel.client is failed):
                 self.s.tunnels.pop(iid, None)
                 if failed is not None and tunnel:
-                    self.lost[iid] = tunnel
+                    # 只是线路断了：本机端口留着不关，网页的请求先等着，tend() 连回来以后接着走。
+                    # 网页不用刷新，地址也不变。
+                    self.lost[iid] = suspended = tunnel
             else:
                 tunnel = None
         if pool:
             pool.close()
+        if gone is not None and gone is not tunnel:
+            with suppress(Exception):
+                gone.retire()
         if tunnel:
             with suppress(Exception):
-                tunnel.close()
+                if suspended is tunnel:
+                    tunnel.client.close()
+                else:
+                    tunnel.close()
         if client is not None and (not tunnel or client is not tunnel.client):
             with suppress(Exception):
                 client.close()
 
     def reset(self):
         with self.s._lock:
-            keys = set(self.clients) | set(self.s.tunnels) | set(self.running) | set(self.workers) | set(self.downloads)
+            keys = (set(self.clients) | set(self.s.tunnels) | set(self.running) | set(self.workers)
+                    | set(self.downloads) | set(self.lost))
         for iid in keys:
             self.forget(iid)
 
@@ -227,28 +247,106 @@ class Connections:
                 return self.attach(iid, client)
 
     def forward(self, iid, client, port):
-        """Reuse the local port of a tunnel that dropped, so its open page stays valid."""
+        """本机端口不换。原来的通道还在（断了线的、或者连接换了的）就给它换上新连接，开着的网页不用刷新；
+        云端应用换了端口才重建，重建前先让出旧的本机端口，新通道还开在同一个端口上。"""
         with self.s._lock:
-            old = self.lost.pop(iid, None)
-        return cloud_mirror.forward(self.s, iid, client, port, old.local if old else 0)
+            lost = self.lost.pop(iid, None)
+            old = lost or self.s.tunnels.get(iid)
+            self.retry.pop(iid, None)
+        local = getattr(old, "local", 0) if old is not None else 0
+        if old is not None and hasattr(old, "revive") and old.port == port and old._closed is False:
+            stale = old.client
+            old.revive(client)
+            if stale is not client:
+                with suppress(Exception):
+                    stale.close()
+            return old
+        if lost is not None:              # 还开着的那条由调用方收（open_instance 先让出端口再来建）
+            with suppress(Exception):
+                lost.retire()
+        return cloud_mirror.forward(self.s, iid, client, port, local)
 
     def restore(self, iid, client):
-        """Put a dropped tunnel back on its old local port, so an open page only needs a refresh."""
+        """Put a dropped tunnel back on its old local port. The open page keeps working, no refresh needed."""
         with self.s._lock:
             old = self.lost.get(iid)
             if old is None or iid in self.s.tunnels or self.clients.get(iid) is not client:
                 return
+            relay = getattr(old, "ai", None)
             try:
                 tunnel = self.forward(iid, client, old.port)
             except OSError:
                 return
-            tunnel.kind = getattr(old, "kind", None)
+            if tunnel is not old:
+                tunnel.kind = getattr(old, "kind", None)
             self.s.tunnels[iid] = tunnel
             del self.clients[iid]
             image = self.s.ai_instances.get(iid)
-        if getattr(old, "ai", None) and image:
+        if relay and image:
             with suppress(Exception):
                 self.s.connect_ai(tunnel, iid, image)
+
+    # ---------------- 断线自动连回 ----------------
+    TEND = 3            # 每隔几秒看一遍通道
+    RETRY = (3, 6, 12, 24, 45, 60)
+
+    def seed(self, items):
+        """启动器重启以后：上次连着、现在还在运行的实例，记成「等着连回去」，tend() 会把通道开回原来的本机端口。"""
+        saved = cloud_mirror.remembered(self.s)
+        with self.s._lock:
+            for item in items or []:
+                iid = item.get("id")
+                if (item.get("status") != "running" or iid not in saved
+                        or iid in self.s.tunnels or iid in self.lost):
+                    continue
+                local, port = saved[iid]
+                self.lost[iid] = Remembered(local, port)
+
+    def tend(self):
+        """看一遍：主连接断了的通道挂起（端口不关），再把挂起的连回去。连不上就隔一会儿再试；
+        实例关机了（查到不在运行）才放弃、关掉本机端口。"""
+        s = self.s
+        with s._lock:
+            if not s.api:
+                return
+            dead = [(iid, t.client) for iid, t in s.tunnels.items() if not ct.connected(t)]
+        for iid, client in dead:
+            self.forget(iid, client)
+        now = time.monotonic()
+        with s._lock:
+            due = [iid for iid in self.lost
+                   if now >= self.retry.get(iid, (0, 0))[0] and s._find_task(iid) is None]
+        for iid in due:      # 正在开机 / 重启应用 / 关机的实例由那个操作自己连，这里不抢
+            self.reconnect(iid)
+
+    def reconnect(self, iid):
+        s = self.s
+        task = s.background_task("reconnect", iid)
+        try:
+            # 读一次性能数据：过程中会重新查实例状态、重建 SSH 连接，并由 restore() 把通道接回原端口
+            s.run_background(task, "perf", dict(iid=iid))
+        except Exception:
+            pass
+        with s._lock:
+            if iid not in self.lost:
+                self.retry.pop(iid, None)
+                return iid in s.tunnels
+            n = self.retry.get(iid, (0, 0))[1]
+            self.retry[iid] = (time.monotonic()+self.RETRY[min(n, len(self.RETRY)-1)], n+1)
+        return False
+
+    def tend_forever(self):
+        """启动器进程里只起一个。测试里不起（直接调 tend）。"""
+        with self.s._lock:
+            if getattr(self, "_tending", False):
+                return
+            self._tending = True
+        def loop():
+            while True:
+                time.sleep(self.TEND)
+                with suppress(Exception):
+                    self.tend()
+        threading.Thread(target=loop, daemon=True, name="cloud-tend").start()
 
     def promoted(self, iid, client):
         with self.s._lock:

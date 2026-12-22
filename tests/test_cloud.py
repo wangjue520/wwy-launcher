@@ -468,7 +468,8 @@ class CloudTest(unittest.TestCase):
             ssh=mock.MagicMock()
             ssh.open_sftp.return_value.__enter__.return_value.open.side_effect=Stream
             return ssh
-        f=files.Files(self.s,mock.Mock(),root.as_posix(),"comfy",connect=connect)
+        # 1 路连接时还是 8 MiB 一块（连接多时小文件会切小块，见 test_cloud_bundle）
+        f=files.Files(self.s,mock.Mock(),root.as_posix(),"comfy",connect=connect,connections=1)
         f.call=lambda op,**kwargs:worker.run(dict(op=op,**kwargs))
         f.upload(src,"LoRA")
         self.assertEqual(sorted(writes),list(range(block,block*2+1,256<<10)))
@@ -637,7 +638,7 @@ class ForgeLaunchTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name).resolve()   # CI 的临时目录是 8.3 短路径（RUNNER~1），worker 会解析成长路径
         self.log = self.root / "wwy-launch.log"
         self.log.write_text("previous log")
         for name in ("launch.py", ".wwy-ready", "venv-wwy/bin/python", "extensions/ADetailer-Neo/preload.py"):

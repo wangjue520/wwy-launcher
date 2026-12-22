@@ -8,6 +8,7 @@ import subprocess
 import time
 
 import civitai_downloader as cd
+import fast_download as fdl
 import model_library as ml
 import h3_models as h3m
 import model_catalog as mc
@@ -180,8 +181,9 @@ def _api_h3_models_cancel(self):
 def _batch_model_download(self, plan, scope, tag, cancelled):
     """
     H3 卡片和常用模型目录共用的批量下载（在后台线程里跑）：
-      先查一次 HF 文件列表拿最新大小和 sha256 → 已下好的跳过（库里放错分类的顺手挪对）→
-      按磁盘核对剩余空间 → 逐个下载（.part 断点续传、边下边算 sha256；一条线路出错换下一条接着续传）。
+      先查一次 HF 文件列表拿最新大小和 sha256，再查魔搭上有没有同一个文件 → 已下好的跳过（库里放错分类的顺手挪对）→
+      按磁盘核对剩余空间 → 逐个下载：各线路（HF 镜像 / 魔搭 / HF 官方）测速挑最快的，多连接分段下，
+      持续低速自动换线，下完核对 sha256（见 fast_download）；分段下不了再单线程逐条线路试。
     plan 每项：id、label、name、size、sha（可为 None）、srcs（[{hf, path}] / [{civitai}]）、dest、where、look、
               tolerance（同名文件大小差多少以内算已下好）、relocate（是否把库里放错分类的挪过来）
     事件都发在 scope 下：log / item(id, state[, error]) / progress / done
@@ -208,6 +210,20 @@ def _batch_model_download(self, plan, scope, tag, cancelled):
                     size, sha = tree[s["path"]]
                     p["size"] = size or p["size"]
                     p["sha"] = sha or p["sha"]
+        # 魔搭上的同名仓库：核对过是同一个文件（sha256 一致）才拿来当线路
+        ms_files = set()
+        for repo in dict.fromkeys(s["hf"] for p in plan for s in p["srcs"] if s.get("hf")):
+            if cancelled():
+                raise cd.CivitaiError("下载已取消")
+            ms_tree = mc.fetch_modelscope_tree(repo)
+            if not ms_tree:
+                continue
+            for p in plan:
+                for s in p["srcs"]:
+                    if s.get("hf") == repo and mc.modelscope_ok(ms_tree, s["path"], p["size"], p["sha"]):
+                        ms_files.add((repo, s["path"]))
+        if ms_files:
+            log(f"{tag} 魔搭上也有其中 {len(ms_files)} 个文件，会和 HF 线路一起测速")
 
         todo = []
         for p in plan:
@@ -262,7 +278,20 @@ def _batch_model_download(self, plan, scope, tag, cancelled):
             info = {"name": p["name"], "sizeKB": p["size"] // 1024,
                     "hashes": {"SHA256": p["sha"]} if p["sha"] else {}}
             result, err = None, "没有可用的下载地址"
-            for host, url, is_civitai in mc.source_urls({"src": p["srcs"]}, bases, use_mirror):
+            fast = mc.fast_sources({"src": p["srcs"]}, bases, ms_files)
+            if fast:
+                try:
+                    result = fdl.download([fdl.Source(label, url) for label, url in fast], p["dest"], p["name"],
+                                          size=p["size"], sha256=p["sha"], progress_cb=prog,
+                                          cancel_flag=cancelled, log_cb=lambda t: log(f"{tag} {t}"))
+                except Exception as e:
+                    err = e
+                    if not cancelled():
+                        log(f"{tag} 分段下载没成功：{e}；改成单线程逐条线路试（已下载的部分保留）")
+            if result is None and not cancelled():
+                fdl.to_sequential(os.path.join(p["dest"], p["name"]) + ".part")
+            for host, url, is_civitai in ([] if result else
+                                          mc.source_urls({"src": p["srcs"]}, bases, use_mirror, ms_files)):
                 if cancelled():
                     break
                 info["downloadUrl"] = url

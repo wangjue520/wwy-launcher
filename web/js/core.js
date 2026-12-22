@@ -180,6 +180,9 @@
     const max = maxLines || 800;
     let count = 0;
     return function (text) {
+      if (window.WWYI18N && window.WWYI18N.lang() !== "zh-CN" && /[\u3400-\u9fff]/.test(text)) {
+        text = String(text).split("\n").map((l) => { const t = window.WWYI18N.t(l); return t === l ? l : /^\s*/.exec(l)[0] + t; }).join("\n");
+      }
       const nearBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 40;
       el.textContent += (count ? "\n" : "") + text;
       count++;
@@ -619,7 +622,7 @@
   // 下面这些仍然在本机执行：联动本身、开浏览器、本机文件选择 / 拖放、本机启动器的更新和退出
   const LOCAL_API = new Set(["remote_call", "open_url", "exit_app", "request_exit_confirm", "drop_files",
     "drop_debug", "handle_dropped_paths", "launcher_check_update", "launcher_update", "launcher_restart",
-    "choose_files", "choose_images", "log_frontend", "activity_entries", "activity_clear", "activity_open"]);
+    "choose_files", "choose_images", "page_browser_get", "page_browser_set", "page_browser_pick", "log_frontend", "activity_entries", "activity_clear", "activity_open"]);
   // 图片反推 / 图片信息：处理的是这台电脑上的图片，整页在本机跑（模型、设置、选文件夹、定位文件都是本机的）
   const LOCAL_PREFIX = ["wd14_", "caption_", "meta_"];
   const LOCAL_PAGES = new Set(["wd14", "meta"]);
@@ -690,6 +693,11 @@
     App.refreshCmdPreview(App.state.cmd_args);
     // 界面风格：后端配置为准，同步进 localStorage（开屏动画下次启动读它）
     if (window.WWYThemes) window.WWYThemes.apply(App.cfg.ui_theme || "auto", true);
+    // 界面语言同理：后端配置为准（预览地址带 ?lang= 时以地址为准）
+    if (window.WWYI18N && App.cfg.ui_language && App.cfg.ui_language !== "auto"
+        && !/[?&]lang=/.test(location.search) && App.cfg.ui_language !== window.WWYI18N.lang()) {
+      window.WWYI18N.set(App.cfg.ui_language);
+    }
 
     // 初始化各页面模块
     for (const [name, mod] of Object.entries(App.pages)) {

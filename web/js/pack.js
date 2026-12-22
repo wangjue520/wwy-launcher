@@ -227,7 +227,7 @@
         });
         target.addEventListener("input", () => { tip.hidden = true; });
         // 没选安装目录就点「开始部署」：留在对话框里提示，别关掉（关掉的话文件和底模来源都得重选）
-        const go = Array.from(document.querySelectorAll("#modal-buttons .btn")).find((b) => b.textContent === "开始部署");
+        const go = Array.from(document.querySelectorAll("#modal-buttons .btn")).find((b) => (window.WWYI18N ? window.WWYI18N.source(b) : b.textContent) === "开始部署");
         if (go) go.addEventListener("click", (ev) => {
           if (target.value.trim()) return;
           ev.stopImmediatePropagation();

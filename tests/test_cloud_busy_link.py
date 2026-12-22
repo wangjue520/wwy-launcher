@@ -1,5 +1,6 @@
 """A saturated SSH link must not be mistaken for a broken one (blank WebUI page)."""
 import http.server
+import json
 from pathlib import Path
 import socket
 import sys
@@ -103,10 +104,89 @@ class BusyLink(unittest.TestCase):
         with mock.patch.object(ct, "remote", return_value={"gpu": 1}):
             self.assertTrue(self.s.links.sample("abc")["ok"])
         self.assertEqual(len(self.clients), 2)
-        self.assertIsNot(self.s.tunnels["abc"], self.tunnel)
+        # 还是原来那条通道（监听口没关过，开着的网页不用刷新），只是换上了新连接
+        self.assertIs(self.s.tunnels["abc"], self.tunnel)
+        self.assertIs(self.tunnel.client, self.clients[1])
         self.assertEqual(self.s.tunnels["abc"].url, url)
         self.assertEqual(self.s.tunnels["abc"].kind, "webui")
         self.assertEqual(self.page(url), b"page")
+
+    def drop(self):
+        tr = self.clients[0].get_transport.return_value
+        tr.is_active.return_value = False
+        tr.open_channel.side_effect = OSError("gone")
+
+    def test_tend_reconnects_without_closing_the_port(self):
+        url = self.tunnel.url
+        self.drop()
+        with mock.patch.object(ct, "remote", return_value={"gpu": 1}):
+            self.s.links.tend()
+        self.assertIs(self.s.tunnels["abc"], self.tunnel)
+        self.assertFalse(self.tunnel._closed)
+        self.assertEqual(self.s.links.lost, {})
+        self.assertEqual(self.tunnel.url, url)
+        self.assertEqual(self.page(url), b"page")
+
+    def test_page_waits_for_the_link_instead_of_failing(self):
+        url = self.tunnel.url
+        self.drop()
+        connect = self.s._connect
+        self.s._connect = mock.Mock(side_effect=OSError("offline"))      # 网页自己的线路也拨不通
+        self.s.links.forget("abc", self.clients[0])
+        self.assertIs(self.s.links.lost["abc"], self.tunnel)
+        self.assertFalse(self.tunnel._closed)             # 本机端口还开着
+        got = []
+        t = threading.Thread(target=lambda: got.append(self.page(url)), daemon=True)
+        t.start()
+        time.sleep(0.4)
+        self.assertEqual(got, [])                         # 请求在等，没有报错
+        self.s._connect = connect                         # 网络回来了
+        with mock.patch.object(ct, "remote", return_value={"gpu": 1}):
+            self.assertTrue(self.s.links.reconnect("abc"))
+        t.join(8)
+        self.assertEqual(got, [b"page"])
+
+    def test_failed_reconnect_backs_off_and_keeps_the_port(self):
+        self.drop()
+        calls = []
+
+        def refuse(info):
+            calls.append(1)
+            raise OSError("no route")
+        self.s._connect = refuse
+        self.s.links.tend()
+        tried = len(calls)
+        self.assertGreaterEqual(tried, 1)
+        self.assertIs(self.s.links.lost["abc"], self.tunnel)
+        self.assertFalse(self.tunnel._closed)
+        self.s.links.tend()                               # 还没到下次重试的时间
+        self.assertEqual(len(calls), tried)
+        self.s.links.retry["abc"] = (0, 1)
+        self.s.links.tend()
+        self.assertGreater(len(calls), tried)
+
+    def test_shutdown_closes_the_port(self):
+        self.drop()
+        self.info["status"] = "stopped"
+        self.s.links.tend()
+        self.assertNotIn("abc", self.s.tunnels)
+        self.assertEqual(self.s.links.lost, {})
+        self.assertTrue(self.tunnel._closed)
+
+    def test_restart_reopens_the_remembered_port(self):
+        local, remote = self.tunnel.local, self.tunnel.port
+        home = Path(self.s.home)
+        (home/"ports.json").write_text(json.dumps({"abc": local}), encoding="utf-8")
+        (home/"tunnels.json").write_text(json.dumps({"abc": remote}), encoding="utf-8")
+        self.s.links.forget("abc")                        # 相当于启动器退出：通道全关
+        self.assertTrue(self.tunnel._closed)
+        self.s.links.seed([dict(self.info), dict(id="other", status="running"), dict(id="off", status="stopped")])
+        self.assertEqual(list(self.s.links.lost), ["abc"])
+        with mock.patch.object(ct, "remote", return_value={"gpu": 1}):
+            self.s.links.tend()
+        tunnel = self.s.tunnels["abc"]
+        self.assertEqual((tunnel.local, tunnel.port), (local, remote))
+        self.assertEqual(self.page(tunnel.url), b"page")
 
     def test_silent_link_is_replaced(self):
         self.clients[0]._wwy_seen = time.monotonic()-60

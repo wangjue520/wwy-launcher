@@ -139,9 +139,107 @@
         setTimeout(() => el.remove(), 60000);
     }
 
+    // ---- 连接断了不吓人：页面自带的「连接出错」换成一条「正在等它恢复」，恢复后不用刷新页面 ----
+    const LOST = /Connection errored out|连接出错|連線錯誤|接続エラー/i;
+    function sticky(text) {
+        const el = document.createElement("div");
+        el.textContent = text;
+        el.style.cssText = "position:fixed;right:18px;bottom:18px;z-index:99999;max-width:420px;padding:10px 14px;" +
+            "border-radius:8px;font-size:14px;line-height:1.5;box-shadow:0 4px 16px rgba(0,0,0,.35);" +
+            "background:#1e3a8a;color:#dbeafe;";
+        document.body.appendChild(el);
+        return el;
+    }
+
+    let relinking = false;
+    async function relink() {
+        if (relinking) return;
+        relinking = true;
+        const tip = sticky("WWY 启动器：连接断了一下，正在自动重连。页面不用刷新，填好的内容都还在。");
+        const started = Date.now();
+        let refused = 0;
+        for (;;) {
+            try {
+                const r = await fetch("./internal/ping", { cache: "no-store" });
+                if (r.ok) break;
+                refused = 0;                      // 503：通道还开着，启动器正在把线路接回去
+            } catch (e) {
+                refused++;                        // 本机端口没人接：实例关机了，或者启动器没开
+            }
+            if (refused >= 15) {
+                tip.textContent = "WWY 启动器：还没连上。实例可能已关机，或启动器没开；恢复以后这里会自动连上，不用刷新页面。";
+                tip.style.background = "#7f1d1d";
+                tip.style.color = "#fee2e2";
+            }
+            await sleep(refused >= 15 ? 5000 : 2000);
+        }
+        tip.remove();
+        notice(Date.now() - started < 3000
+            ? "WWY 启动器：连接断了一下，已经恢复。刚才那一步没成功的话再点一次。"
+            : "WWY 启动器：已重新连上，可以继续用了。刚才那一步没成功的话再点一次。", true);
+        relinking = false;
+    }
+
+    function guard() {
+        const scan = (node) => {
+            if (!node || node.nodeType !== 1) return;
+            const toasts = node.matches && node.matches(".toast-body") ? [node] : Array.from(node.querySelectorAll ? node.querySelectorAll(".toast-body") : []);
+            for (const t of toasts) {
+                if (!LOST.test(t.textContent || "")) continue;
+                t.style.display = "none";
+                relink();
+            }
+        };
+        const watch = new MutationObserver((list) => { for (const m of list) m.addedNodes.forEach(scan); });
+        const target = root() === document ? document.body : root();
+        watch.observe(target, { childList: true, subtree: true });
+    }
+
+    // ---- 提示词草稿：页面万一被刷新（浏览器回收标签页、手滑按了 F5），可以一键拿回刚才填的 ----
+    const DRAFT = "wwy_bridge_draft";
+    const FIELDS = ["txt2img_prompt", "txt2img_neg_prompt", "img2img_prompt", "img2img_neg_prompt"];
+    const area = (id) => root().querySelector("#" + id + " textarea");
+    function drafts() {
+        let saved = null;
+        try { saved = JSON.parse(localStorage.getItem(DRAFT) || "null"); } catch (e) { saved = null; }
+        let timer = 0;
+        const keep = () => {
+            const now = {};
+            for (const id of FIELDS) { const a = area(id); if (a) now[id] = a.value; }
+            try { localStorage.setItem(DRAFT, JSON.stringify({ at: Date.now(), text: now })); } catch (e) { /* 存满了就算了 */ }
+        };
+        root().addEventListener("input", (e) => {
+            const box = e.target && e.target.closest && FIELDS.some((id) => e.target.closest("#" + id));
+            if (!box) return;
+            clearTimeout(timer);
+            timer = setTimeout(keep, 800);
+        }, true);
+        if (!saved || !saved.text || Date.now() - (saved.at || 0) > 3 * 86400000) return;
+        setTimeout(() => {       // 等 WebUI 把自己的默认值填完再比
+            const differs = FIELDS.some((id) => { const a = area(id); return a && (saved.text[id] || "") && a.value !== saved.text[id]; });
+            if (!differs) return;
+            const el = document.createElement("button");
+            el.textContent = "WWY 启动器：页面重新载入过，点这里拿回刚才填的提示词";
+            el.style.cssText = "position:fixed;right:18px;bottom:64px;z-index:99999;max-width:420px;padding:10px 14px;" +
+                "border:0;border-radius:8px;font-size:14px;line-height:1.5;cursor:pointer;background:#14532d;color:#dcfce7;";
+            el.onclick = () => {
+                for (const id of FIELDS) {
+                    const a = area(id);
+                    if (!a || !(saved.text[id] || "")) continue;
+                    a.value = saved.text[id];
+                    a.dispatchEvent(new Event("input", { bubbles: true }));
+                }
+                el.remove();
+            };
+            document.body.appendChild(el);
+            setTimeout(() => el.remove(), 120000);
+        }, 4000);
+    }
+
     const done = new Map();      // 同一份参数只套用一次，重复收到就把上次的结果再回一遍
     async function loop() {
         if (!(await waitUi())) return;
+        try { guard(); drafts(); } catch (e) { /* 这两样是锦上添花，出错不能耽误正事 */ }
         let fails = 0;
         for (;;) {
             let d = null;

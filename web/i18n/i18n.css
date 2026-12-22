@@ -1,0 +1,41 @@
+/* i18n.css — 非简体中文界面的样式补丁（data-lang 由 js/i18n.js 写在 <html> 上）
+ *
+ * 1. 各风格 CSS 里用 content 写死的中文装饰字，按语言换掉。选择器比风格里的原规则多一个
+ *    [data-lang] / [data-ui-theme]，优先级更高，不受加载顺序影响。
+ * 2. 英文 / 日文比中文长：按钮、页签、侧栏等的通用排版补丁放在后面。
+ */
+
+/* ---------- 1. 写死在 CSS 里的装饰字 ---------- */
+/* 侧栏底部「运行状态」眉标（终末地 / 构型；矢量、莱茵、离解本来就是纯英文，极简系不显示） */
+:root[data-lang="en"] .sidebar-footer::before { content: "STATUS"; }
+:root[data-lang="ja"] .sidebar-footer::before { content: "STATUS // \72B6\614B"; }
+:root[data-lang="en"][data-ui-theme="bauform"] .sidebar-footer::before { content: "STATUS"; }
+:root[data-lang="ja"][data-ui-theme="bauform"] .sidebar-footer::before { content: "STATUS \2014  \72B6\614B"; }
+:root[data-lang="zh-TW"][data-ui-theme="bauform"] .sidebar-footer::before { content: "STATUS \2014  \57F7\884C\72C0\614B"; }
+:root[data-lang="en"][data-ui-theme="terminal"] .sidebar-footer::before { content: "// Status"; }
+:root[data-lang="ja"][data-ui-theme="terminal"] .sidebar-footer::before { content: "// Status / \72B6\614B"; }
+:root[data-lang="zh-TW"][data-ui-theme="terminal"] .sidebar-footer::before { content: "// Status / \57F7\884C\72C0\614B"; }
+
+/* 终末地 / 矢量：提示框前的「注意」「出错」小标签 */
+:root[data-lang="en"][data-ui-theme="terminal"] :is(.hint[data-status="warn"], .env-status[data-status="warn"], .pv-warn)::before,
+:root[data-lang="en"][data-ui-theme="vector"] :is(.hint[data-status="warn"], .env-status[data-status="warn"], .ext-variant, .pv-warn)::before { content: "NOTE"; }
+:root[data-lang="en"][data-ui-theme="terminal"] :is(.hint[data-status="bad"], .env-status[data-status="bad"], .ext-upd-err, .dg-act-err, .toast.error)::before,
+:root[data-lang="en"][data-ui-theme="vector"] :is(.hint[data-status="bad"], .env-status[data-status="bad"], .ext-upd-err, .dg-act-err, .toast.error)::before { content: "ERROR"; }
+:root[data-lang="ja"][data-ui-theme="terminal"] :is(.hint[data-status="bad"], .env-status[data-status="bad"], .ext-upd-err, .dg-act-err, .toast.error)::before,
+:root[data-lang="ja"][data-ui-theme="vector"] :is(.hint[data-status="bad"], .env-status[data-status="bad"], .ext-upd-err, .dg-act-err, .toast.error)::before { content: "エラー"; }
+:root[data-lang="zh-TW"][data-ui-theme="terminal"] :is(.hint[data-status="bad"], .env-status[data-status="bad"], .ext-upd-err, .dg-act-err, .toast.error)::before,
+:root[data-lang="zh-TW"][data-ui-theme="vector"] :is(.hint[data-status="bad"], .env-status[data-status="bad"], .ext-upd-err, .dg-act-err, .toast.error)::before { content: "錯誤"; }
+/* 「注意」日文 / 繁体同字，不用换 */
+
+/* 莱茵：页头标题后的「档案读取」 */
+:root[data-lang="en"][data-ui-theme="rhine"] .page-head::after { content: "ARCHIVE READ"; }
+:root[data-lang="ja"][data-ui-theme="rhine"] .page-head::after { content: "アーカイブ読込"; }
+:root[data-lang="zh-TW"][data-ui-theme="rhine"] .page-head::after { content: "檔案讀取"; }
+
+/* ---------- 2. 长文字的通用排版 ---------- */
+
+/* 终末地：侧栏每项下面的英文小字。英文界面里和主标题差不多是重复的，不显示 */
+:root[data-lang="en"][data-ui-theme="terminal"] .nav-item[data-page] > span::after { content: none; }
+
+/* 构型：侧栏品牌名后面的「启动器」副名。英文 / 日文更长，收紧字距，不被省略号截掉 */
+:root:is([data-lang="en"], [data-lang="ja"])[data-ui-theme="bauform"] .brand-name .bp-cn { letter-spacing: 0; font-size: 11px; }

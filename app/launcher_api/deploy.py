@@ -35,6 +35,17 @@ class _DeployCancelled(Exception):
     pass
 
 
+def _log_deploy_exception(log, stage, exc):
+    """日志回调本身出错时，原始错误仍要能在启动器日志里查到。"""
+    from diagnose import redact
+    detail = redact(str(exc)).replace("\n", " ")[:400]
+    message = f"[部署] {stage}（{type(exc).__name__}）：{detail}\n"
+    try:
+        log(message)
+    except Exception:
+        print(message, end="", flush=True)
+
+
 def _deploy_speedtest(self, plan, log, torch_tag=None, groups=("github", "pypi", "torch")):
     """
     部署开始前测一遍各下载源的速度，后面每一步都按实测速度选最快的源。
@@ -274,8 +285,8 @@ def _api_deploy_precheck(self, target, branch, use_portable, gpu_backend=None, a
     try:
         import deploy_preflight as pf
         issues.extend(pf.precheck_issues(target))
-    except Exception:
-        pass
+    except Exception as e:
+        _log_deploy_exception(lambda t: self._emit("deploy", "log", text=t), "环境预检未完成", e)
     if gpu_backend == "rocm":
         # A 卡：N 卡驱动相关的提醒不适用，换成 A 卡自己的检查
         issues = [i for i in issues if i.get("id") not in ("no_nvidia", "old_driver")]
@@ -377,8 +388,8 @@ def _deploy_flow(self, target, branch, use_portable, variant=None):
             if skew and skew > 300:
                 log(f"[环境] 警告：系统时钟偏差约 {int(skew / 60)} 分钟，"
                     "所有 HTTPS 证书校验都会失败——请先到系统设置里校准时间\n")
-        except Exception:
-            pass
+        except Exception as e:
+            _log_deploy_exception(log, "安全软件和时钟检查未完成", e)
 
         # 子进程环境：消毒（剥掉 PYTHON*/PIP_*/GIT_* 等污染变量）+ 启动器
         # 覆盖变量 + git 交互隔离。部署专用：TEMP/缓存重定向到目标盘，
@@ -456,8 +467,8 @@ def _deploy_flow(self, target, branch, use_portable, variant=None):
                 repo_candidates = mm.github_candidates(repo, self._deploy_cfg, log)   # 有测速结果按实测速度排
                 if repo_candidates[0] != repo:
                     log(f"[网络] 使用 GitHub 加速（{len(repo_candidates)} 个候选地址，失败自动切换）\n")
-            except Exception:
-                pass
+            except Exception as e:
+                _log_deploy_exception(log, "WebUI 源码镜像选择失败，继续使用已有地址", e)
             parent = os.path.dirname(os.path.abspath(target)) or "."
             base_steps = [
                 (git_exe, ["init", target], parent),
@@ -994,8 +1005,8 @@ def _deploy_run_cmd_raw(self, program, args, cwd, log, env=None, timeout=None):
                 if not data:
                     break
                 out_q.put(data)
-        except Exception:
-            pass
+        except Exception as e:
+            out_q.put(e)  # 由主循环按输出顺序记录，避免取消或超时关管道时误报
         finally:
             out_q.put(None)  # EOF 哨兵
 
@@ -1030,10 +1041,17 @@ def _deploy_run_cmd_raw(self, program, args, cwd, log, env=None, timeout=None):
                 continue
             if chunk is None:
                 break  # 进程输出结束（进程已退出）
+            if isinstance(chunk, Exception):
+                if self._deploy_cancel.is_set():
+                    return -9
+                _log_deploy_exception(log, f"读取 {os.path.basename(program)} 输出失败", chunk)
+                break
             last_out_ts = time.monotonic()
             log(cm.decode_process_output(chunk))
-    except Exception:
-        pass
+    except _DeployCancelled:
+        raise
+    except Exception as e:
+        _log_deploy_exception(log, f"处理 {os.path.basename(program)} 输出失败", e)
     finally:
         if proc.poll() is None:
             kill_process_tree(proc.pid)
@@ -1108,8 +1126,8 @@ def _deploy_run_webui_until_ready(self, target, log, env, timeout=5400):
                 if not data:
                     break
                 out_q.put(data)
-        except Exception:
-            pass
+        except Exception as e:
+            out_q.put(e)  # 由主循环按输出顺序记录，避免取消或超时关管道时误报
         finally:
             out_q.put(None)  # EOF 哨兵
 
@@ -1165,6 +1183,11 @@ def _deploy_run_webui_until_ready(self, target, log, env, timeout=5400):
                 continue
             if chunk is None:
                 break  # 进程输出结束（进程已退出）
+            if isinstance(chunk, Exception):
+                if self._deploy_cancel.is_set():
+                    raise _DeployCancelled()
+                _log_deploy_exception(log, "读取 WebUI 首次启动输出失败", chunk)
+                break
             saw_output = True
             last_out_ts = time.monotonic()
             text = cm.decode_process_output(chunk)

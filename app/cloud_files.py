@@ -20,6 +20,42 @@ import cloud_relay as cr
 from cloud_transport import ChannelFailure, CloudError, TransferBusy, relay, oss_relay, remote, tracked
 
 RELAY_FLOOR = 256 << 10      # 再小的文件直传更快：中转光来回请求就要几秒
+BLOCK = 8 << 20              # 直传分块：大文件 8 MiB 一块
+MIN_BLOCK = 256 << 10        # 小文件按连接数切小块，最小 256 KiB（太碎了来回请求反而慢）
+BUNDLE_FILE_MAX = 32 << 20   # 一次选了多个文件时，这么大以下的打成一个包传（不压缩），云端再拆开
+BUNDLE_MAX = 1 << 30         # 一个包最多这么大，超过就分成几个包
+BUNDLE_ROLES = ("input",)    # 只打包输入图 / 训练集（图片 + 标注 txt）；模型照旧一个一行，方便单独重试
+
+
+def block_for(size, connections):
+    """直传的块大小：块数至少等于连接数，小文件也能多路一起传（以前固定 8 MiB，2 MB 的图只有 1 路）"""
+    if size >= BLOCK * connections:
+        return BLOCK
+    per = -(-max(1, size) // max(1, connections))
+    return max(MIN_BLOCK, -(-per // (64 << 10)) * (64 << 10))
+
+
+def sync_lanes(size, sizes, width):
+    """一批同步里按大小分连接：以前平均分，LoRA 和 7 张样图一起同步时 46 MB 的 LoRA 只有 1 路"""
+    total = sum(sizes) or 1
+    return max(1, min(width, round(width * size / total)))
+
+
+def bundles(entries):
+    """[(路径, 大小)] → [[路径…]…]：小文件按顺序每满 BUNDLE_MAX 分一个包；单独一个的、大文件不打包"""
+    groups, cur, total = [], [], 0
+    for path, size in entries:
+        if size > BUNDLE_FILE_MAX:
+            groups.append([path])
+            continue
+        if cur and total + size > BUNDLE_MAX:
+            groups.append(cur)
+            cur, total = [], 0
+        cur.append(path)
+        total += size
+    if cur:
+        groups.append(cur)
+    return groups
 MODEL = (".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".onnx", ".gguf", ".sft")
 IMG = (".jpg", ".jpeg", ".png", ".webp", ".bmp")
 MEDIA = IMG + (".webm", ".mp4", ".mov", ".mkv", ".avi", ".m4v", ".avif", ".gif", ".wav", ".flac", ".mp3", ".json")
@@ -233,6 +269,52 @@ class Files:
         name, size = validate_upload(path, role, name)
         self._transfer(path, role, self.directory(role) + "/" + name, size)
 
+    def upload_bundle(self, paths, role):
+        """
+        几个小文件打成一个 zip（不压缩）一次多路直传，云端拆开放进目标目录：
+        比一个一个传快得多（每个文件都要单独建连接、单独校验，小文件又只能开 1 路）。
+        云端已有相同内容的文件跳过；同名但内容不同的不覆盖，列出来。
+        """
+        paths = [Path(p) for p in paths]
+        if len(paths) == 1:
+            return self.upload(paths[0], role)
+        files, names = [], set()
+        for path in paths:
+            name, size = validate_upload(path, role)
+            if name in names:
+                raise CloudError("选的文件里有重名的：" + name)
+            names.add(name)
+            files.append((path, name, size))
+        directory = self.directory(role)
+        with tempfile.TemporaryDirectory(prefix="wwy-bundle-") as temp:
+            source = Path(temp)/"bundle.zip"
+            listing = []
+            self.report(f"打包 {len(files)} 个文件")
+            with zipfile.ZipFile(source, "w", zipfile.ZIP_STORED) as archive:
+                for path, name, size in files:
+                    self.session.check()
+                    h = hashlib.sha256()
+                    with path.open("rb") as f:
+                        for chunk in iter(lambda: f.read(4 << 20), b""):
+                            h.update(chunk)
+                    archive.write(path, name)
+                    listing.append([name, size, h.hexdigest()])
+            stage = self.root + "/.wwy-upload-" + uuid.uuid4().hex + ".zip"
+            self._transfer(source, "input", stage, source.stat().st_size)
+        self.session.check()
+        self.report("云端拆包")
+        result = self.call("unpack_files", stage=stage, dir=directory, files=listing)
+        if "models" in self.paths or directory.startswith(self.root + "/models"):
+            with suppress(Exception):
+                iid = self.session._context.get().iid
+                for name in result.get("saved", []):
+                    cloud_mirror.front(self.session, iid).placed(directory + "/" + name, self.directory("models"))
+        conflicts = result.get("conflicts") or []
+        if conflicts:
+            raise CloudError(f"已传 {len(result.get('saved', []))} 个；云端已有同名但内容不同的文件，没覆盖："
+                             + "、".join(conflicts[:10]) + ("…" if len(conflicts) > 10 else ""))
+        return result
+
     def addon(self, path, addon):
         path = Path(path)
         name = name_of(path.name)
@@ -257,7 +339,7 @@ class Files:
         name = path.name
         self.report("计算 SHA-256 · " + name)
         h = hashlib.sha256()
-        chunks, block = [], 8 << 20
+        chunks, block = [], block_for(size, self.connections)
         with path.open("rb") as f:
             for chunk in iter(lambda: f.read(block), b""):
                 self.session.check()
@@ -279,7 +361,8 @@ class Files:
             except (KeyError, OSError, ValueError):
                 self.report("读取模型目录失败，继续传输")
         if method == "auto":
-            if self.settings["modelscope"] and size > RELAY_FLOOR:
+            if (self.settings["modelscope"] and size > RELAY_FLOOR
+                    and cr.usable(self.settings["modelscope"], self.settings["modelscope_user"])):
                 method = "modelscope"
             elif role == "LoRA" and size >= 10 << 20:
                 if self.settings["oss"]:
@@ -292,9 +375,10 @@ class Files:
                 return
             except cr.CleanupError:
                 raise
-            except Exception:
+            except Exception as exc:
                 self.session.check()
-                self.report(cr.LABELS[method] + "不可用，改用多连接直传")
+                why = str(exc) if str(exc) == cr.NO_TICKET else ""
+                self.report(cr.LABELS[method] + "不可用，改用多连接直传" + ("（" + why + "）" if why else ""))
         self.session.check()
         self._direct(path, target, chunks, block)
 
@@ -581,7 +665,7 @@ class Files:
             else:
                 pool = self._download_pool()
                 pool.download(metadata[rel], dest, lambda *_: None, self.session.check,
-                              lanes=max(1, pool.width//len(batch)))
+                              lanes=sync_lanes(size, [r[1] for r in batch], pool.width))
             os.utime(dest, (time.time(), min(time.time(), max(0, float(stamp)))))
             if target:
                 with record_lock:

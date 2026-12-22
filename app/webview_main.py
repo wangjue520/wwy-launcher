@@ -35,6 +35,7 @@ if WINDOWLESS:
 try:   # 上次 ZIP 更新时被界面占用、暂存起来的文件，趁界面还没打开先换上（必须在导入其它模块之前）
     import updater
     updater.apply_pending(print)
+    updater.repair_version_file(print)   # 旧版本更新过来时写错的版本号，见 updater._json_local_info
 except Exception:
     pass
 
@@ -296,14 +297,19 @@ def main():
     _unblock_dotnet_dlls()
     api = LauncherApi()
     cm.write_theme_file(api.cfg)   # 开屏动画在后端应答前就要读风格文件
+    try:   # 没手填代理时找一下本机在运行的梯子（后台线程，要联网实测，不挡界面）
+        api.proxy_autodetect()
+    except Exception as e:
+        print(f"[网络] 启动自动检测梯子失败: {type(e).__name__}: {e}", flush=True)
     try:   # 匿名使用计数（只下载 Release 里的小文件，见 usage_ping）
         import usage_ping
         usage_ping.start_background(api.cfg)
     except Exception:
         pass
     geo = _initial_geometry()
+    import ui_i18n
     window = webview.create_window(
-        "WWY 启动器",
+        ui_i18n.tr("WWY 启动器", ui_i18n.lang_of(api.cfg)),
         os.path.join(APP_DIR, "web", "index.html"),
         js_api=api,
         background_color="#16171c",

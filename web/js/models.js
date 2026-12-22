@@ -7,7 +7,7 @@
 
 
   const remote = () => !!App.cloud?.modelView?.();
-  let readId=0, indexId=0;
+  let readId=0, indexId=0, remoteError="", retries=0, retryTimer=0;
   async function remoteCategories(){
     const types=[
       ["LoRA","LoRA","loras","Lora"],["大模型","Checkpoint","checkpoints","Stable-diffusion"],
@@ -20,8 +20,10 @@
       label,role,is_lora:role==="LoRA",folder:comfy?a:b,files:[]}));
     const empty={categories:rows};
     if(!App.cloud.online())return {...empty,error:"实例未运行，请先启动"};
-    const r=await App.cloud.run("model_index",{},true);
-    if(id!==App.cloud.iid()||!r?.ok)return {...empty,error:r?.error||"正在处理另一项任务，请刷新"};
+    let r=await App.cloud.run("model_index",{},true);
+    // 刚好撞上输出同步等短操作：等一下再读一次
+    if(id===App.cloud.iid()&&(r?.busy||r?.busy_iid)){await new Promise(ok=>setTimeout(ok,2500));if(id===App.cloud.iid())r=await App.cloud.run("model_index",{},true);}
+    if(id!==App.cloud.iid()||!r?.ok)return {...empty,error:"读取云端模型列表失败："+(r?.error||"正在处理另一项任务")+"，请点「刷新」重试"};
     for(const [stamp,rel,size] of r.entries||[]){
       const [first,...parts]=rel.split("/");
       let c=rows.find(x=>x.folder.toLowerCase()===first.toLowerCase());
@@ -230,7 +232,7 @@
         (curIsLora ? `<button class="btn btn-xs" data-act="lora" title="复制 &lt;lora:名字:1&gt; 调用格式">复制lora</button>` : "") +
         `</td>
       </tr>`).join("");
-    $("#md-count").textContent = `共 ${files.length} 个文件` +
+    $("#md-count").textContent = remote()&&remoteError ? remoteError : `共 ${files.length} 个文件` +
       (rows.length !== files.length ? `，筛选后 ${rows.length} 个` : "");
     markSelected();
     tbody().querySelectorAll("tr").forEach((tr) => {
@@ -804,6 +806,7 @@
         (remote()?remoteCategories():App.api.models_categories()).then((r) => {
           if(n!==indexId)return;
           categories = (r && r.categories) || [];
+          remoteError = remote() ? (r?.error || "") : "";
           isLibrary = !!(r && r.library);
           const box = $("#md-cats");
           box.innerHTML = "";
@@ -816,6 +819,12 @@
           });
           if (categories.length) loadCat(Math.min(Math.max(curCat, 0), categories.length - 1));
           if(r?.error)$("#md-count").textContent=r.error;
+          // 云端列表没读到（刚连上、通道还没好、撞上别的操作）：停在这一页时每 5 秒自动再读，最多 6 次
+          clearTimeout(retryTimer);
+          if(remote()&&r?.error&&retries<6){
+            const id=App.cloud.iid();
+            retryTimer=setTimeout(()=>{if(App.currentPage==="models"&&remote()&&id===App.cloud.iid()&&n===indexId){retries++;reloadAll();}},5000);
+          }else if(!r?.error)retries=0;
         }).catch((e) => App.toast("读取模型目录失败：" + e.message, "error"));
       };
       App.pages.models.reloadAll = reloadAll;
@@ -1047,6 +1056,7 @@
 
     onShow() {
       // 切回本页时刷新分类（根目录可能刚在别的页面改过）
+      retries = 0;
       if (App.pages.models.reloadAll) App.pages.models.reloadAll();
       loadCols().then(() => renderTable());
     },

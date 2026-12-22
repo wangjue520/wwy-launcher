@@ -180,7 +180,5 @@ def existing_file(dirs, filename, size=None):
 
 
 def partial_size(dest_dir, filename):
-    try:
-        return os.path.getsize(os.path.join(dest_dir, filename) + ".part")
-    except OSError:
-        return 0
+    import fast_download
+    return fast_download.partial_bytes(os.path.join(dest_dir, filename) + ".part")

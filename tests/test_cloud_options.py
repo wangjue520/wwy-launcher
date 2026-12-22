@@ -247,7 +247,7 @@ class LocalRegressions(unittest.TestCase):
     def setUp(self):
         tmp=tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root=Path(tmp.name)
+        self.root=Path(tmp.name).resolve()   # CI 的临时目录是 8.3 短路径，worker 会解析成长路径
 
     def test_neo_outputs_sync(self):
         root=self.root

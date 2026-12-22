@@ -1,0 +1,60 @@
+name: Windows 测试
+
+on:
+  push:
+    branches: [main]     # 分支上的提交由 pull_request 跑，不重复跑两遍
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unittest:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-test.txt
+
+      - name: 安装启动器和测试依赖
+        shell: cmd
+        run: |
+          python -m pip install -r requirements.txt -r requirements-test.txt --log pip-install.log
+          if errorlevel 1 exit /b 1
+          python -m pip check
+
+      - name: 串行运行 unittest
+        # 保留时间给失败后的日志上传。由 cmd 直接重定向字节，避免 PowerShell 转码。
+        timeout-minutes: 25
+        shell: cmd
+        run: |
+          chcp 65001 >nul
+          python -u -m unittest discover -s tests -v > unittest.log 2>&1
+          set "rc=%ERRORLEVEL%"
+          type unittest.log
+          exit /b %rc%
+
+      - name: 保留失败日志
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-unittest
+          path: |
+            pip-install.log
+            unittest.log
+          if-no-files-found: warn
+          retention-days: 7

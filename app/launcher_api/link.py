@@ -34,7 +34,10 @@ _LINK_DENY = {
     "launcher_update", "launcher_restart", "remote_call", "outputs_reveal", "outputs_open",
     "reveal_image", "open_output_folder", "ver_open_backup", "ext_open_dir", "trainer_open",
     "log_frontend", "activity_entries", "activity_clear", "activity_open",
+    "page_browser_get", "page_browser_set", "page_browser_pick",   # 浏览器是本机的；让远端指定一个 exe 等于让它在本机执行程序
 }
+# 只能由主机自己的用户改的配置项（远端发来的改动里有也丢掉）
+_LINK_LOCAL_KEYS = {"page_browser", "page_browser_path"}
 # 远程模式下仍然显示本机事件的 scope（联动自己的状态、本机启动器的自更新；
 # 图片反推 / 图片信息两页处理的是这台电脑上的图片，远程时也在本机跑）
 _LINK_LOCAL_SCOPES = {"link", "launcher", "wd14", "caption", "meta"}
@@ -111,6 +114,9 @@ def _link_dispatch(self, method, args):
         return _link_model_bundle(self, *args)
     if method.startswith(("_", "link_")) or method in _LINK_DENY:
         raise PermissionError(f"远程不能调用主机的 {method}")
+    if method == "update_config" and args and isinstance(args[0], dict):
+        # 通用的改配置接口也要拦：只拦专用接口的话，远端照样能把主机的浏览器换成任意 exe
+        args = [{k: v for k, v in args[0].items() if k not in _LINK_LOCAL_KEYS}, *args[1:]]
     fn = getattr(self, method, None)
     if not callable(fn):
         raise PermissionError(f"主机的启动器没有「{method}」这个功能，两边版本可能不一样：先把两台的启动器都更新到最新")

@@ -367,7 +367,9 @@
     [B.bg, B.mast, B.navlight, B.coord, B.clockEl].forEach(function (n) { if (n && n.parentNode) n.parentNode.removeChild(n); });
     var logo = document.querySelector(".brand-logo"), name = document.querySelector(".brand-name");
     if (logo && B.logoHTML != null) logo.innerHTML = B.logoHTML;
-    if (name && B.nameHTML != null) name.innerHTML = B.nameHTML;
+    // 写回 index.html 里的简体原文，不写存下的 HTML：界面语言不是简体时那是当时的译文，
+    // 矢量风格的装 / 拆和这里交错时还可能是它拆出来的结构。i18n.js 会按当前语言重翻
+    if (name && B.nameHTML != null) name.textContent = "WWY 启动器";
     root.classList.remove("bp-intro");
     B = null;
   }

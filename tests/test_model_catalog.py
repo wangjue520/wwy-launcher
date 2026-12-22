@@ -11,6 +11,7 @@ import types
 import unittest
 from unittest import mock
 
+import fast_download as fdl  # noqa: E402
 import model_catalog as mc     # noqa: E402
 import webview_api as wa       # noqa: E402
 
@@ -301,18 +302,62 @@ class RoutingTests(unittest.TestCase):
             progress_cb(1, 1)
             return p, None
 
+        def no_fast(*a, **kw):
+            raise fdl.DownloadError("没有能分段下载的线路")
+
         with mock.patch.object(wa.cd, "download_file", fake_download), \
                 mock.patch.object(wa.h3m, "fetch_tree", lambda repo, bases, timeout=20: None), \
+                mock.patch("model_catalog.fetch_modelscope_tree", lambda repo, timeout=15: None), \
+                mock.patch("fast_download.download", no_fast), \
                 mock.patch("mirror_manager.resolve_mode", lambda cfg, log=None: False):
             wa._batch_model_download(a, plan, "mcdl", "[模型下载]", lambda: False)
         done = [kw for s, t, kw in events if t == "done"]
         self.assertEqual(done, [{"ok": True, "downloaded": 1, "skipped": 1}])
-        self.assertEqual(len(calls), 2)                                    # 第一条线路失败后换了一条
+        self.assertEqual(len(calls), 2)                                    # 分段下不了 → 单线程；第一条线路失败后换了一条
         self.assertTrue(calls[1].startswith("https://hf-mirror.com/circlestone-labs/Anima/resolve/main/"))
         self.assertTrue(os.path.isfile(os.path.join(self.lib, "diffusion_models", "anima-aesthetic-v1.1.safetensors")))
         states = [(kw["id"], kw["state"]) for s, t, kw in events if t == "item"]
         self.assertIn(("vae", "ok"), states)
         self.assertIn(("main", "ok"), states)
+
+    def test_batch_download_segmented_with_modelscope(self):
+        """魔搭上核对过是同一个文件 → 和 HF 线路一起交给分段下载；分段下好了就不走单线程"""
+        events = []
+        a = self.api("neo2", self.neo, True)
+        a._emit = lambda scope, typ, **kw: events.append((scope, typ, kw))
+        m, v, c, o = mc.resolve("anima", "aesthetic-v1.1", "main", "bf16")
+        dest, disp, look = wa._catalog_dirs(a, c["role"])
+        src = o["src"][0]
+        sha = "ab" * 32
+        plan = [{"id": "main", "label": c["label"], "name": o["file"], "size": o["size"], "sha": None,
+                 "srcs": o["src"], "dest": dest, "where": disp, "look": look,
+                 "tolerance": mc.SIZE_TOLERANCE, "relocate": True}]
+        got = {}
+
+        def fake_fast(sources, dest_dir, name, size=None, sha256=None, progress_cb=None, **kw):
+            got["labels"] = [s.label for s in sources]
+            got["sha"] = sha256
+            os.makedirs(dest_dir, exist_ok=True)
+            p = os.path.join(dest_dir, name)
+            with open(p, "wb") as f:
+                f.write(b"x")
+            progress_cb(size, size)
+            return p, True
+
+        def no_single(*a, **kw):
+            raise AssertionError("不该走单线程")
+
+        with mock.patch.object(wa.cd, "download_file", no_single), \
+                mock.patch.object(wa.h3m, "fetch_tree", lambda repo, bases, timeout=20: {src["path"]: (o["size"], sha)}), \
+                mock.patch("model_catalog.fetch_modelscope_tree",
+                           lambda repo, timeout=15: {src["path"]: (o["size"], sha)}), \
+                mock.patch("fast_download.download", fake_fast), \
+                mock.patch("mirror_manager.resolve_mode", lambda cfg, log=None: True):
+            wa._batch_model_download(a, plan, "mcdl", "[模型下载]", lambda: False)
+        done = [kw for s, t, kw in events if t == "done"]
+        self.assertEqual(done, [{"ok": True, "downloaded": 1, "skipped": 0}])
+        self.assertEqual(got["labels"], ["HF 镜像", "HF 官方", "魔搭"])
+        self.assertEqual(got["sha"], sha)
 
 
 if __name__ == "__main__":

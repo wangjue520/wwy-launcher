@@ -481,14 +481,22 @@ class InstanceRunner:
     def _auto_open(self, cfg, root=None):
         # WebUI 自己会开浏览器（--autolaunch，或 WebUI 设置里默认开启的「启动时在浏览器中打开」）时，
         # 启动器就不再重复打开，否则每次一键启动都弹两个标签页
+        try:
+            opens_itself = cm.webui_opens_browser(cfg, root) if root is not None else bool(cfg.get("autolaunch"))
+        except Exception:
+            opens_itself = bool(cfg.get("autolaunch"))
+        try:
+            import browser_open
+            takeover = browser_open.takes_over(cfg)
+        except Exception:
+            takeover = False
+        if takeover:
+            # 设置里指定了浏览器 / 内置浏览器：WebUI 自己的自动打开已被关掉（它只会用系统默认浏览器），
+            # 原本会由它打开的，现在由启动器按设置来开
+            return bool(cfg.get("auto_open_browser_on_ready", True)) or opens_itself
         if not cfg.get("auto_open_browser_on_ready", True):
             return False
-        if root is None:
-            return not bool(cfg.get("autolaunch"))
-        try:
-            return not cm.webui_opens_browser(cfg, root)
-        except Exception:
-            return not bool(cfg.get("autolaunch"))
+        return not opens_itself
 
     def _mark_ready(self, gen, url, text, auto_open):
         with self.lock:
@@ -511,9 +519,14 @@ class InstanceRunner:
             self.emit("open_remote", url=url)
         elif auto_open:
             try:
-                webbrowser.open(url)
-            except Exception:
-                pass
+                import browser_open
+                browser_open.open_page(self.api, url)     # 系统默认 / 指定浏览器 / 内置浏览器，按设置来
+            except Exception as e:
+                print(f"[浏览器] 按设置打开 {url} 失败（{type(e).__name__}: {e}），改用系统默认浏览器", flush=True)
+                try:
+                    webbrowser.open(url)
+                except Exception as e2:
+                    print(f"[浏览器] 系统默认浏览器也打不开: {e2}", flush=True)
         return True
 
     # ---------------------------------------------------------- 端口 ----
@@ -775,10 +788,11 @@ class InstanceRunner:
 
         try:
             import proxy_manager as pm
-            purl = pm.current(self.api.cfg)
+            purl = pm.effective(self.api.cfg)
             if purl:
                 # 环境变量已经在启动器进程里设好了，子进程自动继承，这里只提示一下
-                log(f"[启动器] 网络代理已开启：HTTP_PROXY / HTTPS_PROXY = {purl}（本机地址不走代理）\n")
+                how = "网络代理已开启" if pm.current(self.api.cfg) else "已自动用上本机的梯子"
+                log(f"[启动器] {how}：HTTP_PROXY / HTTPS_PROXY = {purl}（本机地址不走代理）\n")
         except Exception:
             pass
 
