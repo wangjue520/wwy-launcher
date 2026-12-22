@@ -141,7 +141,7 @@ WWYI18N.add("en", {
 "HF 私有中转 · 未启用": "HF private relay · Off",
 "HF 访问令牌": "HF access token",
 "HF 镜像 hf-mirror": "HF mirror (hf-mirror)",
-"Hugging Face · 私有仓库（云端下载慢）": "Hugging Face · Private repo (slow cloud download)",
+"Hugging Face · 私有仓库（直传慢时用，要自己的令牌）": "Hugging Face · Private repo (for slow direct uploads, needs your own token)",
 "HuggingFace 官方": "HuggingFace official",
 "INSTANCE // 当前实例": "INSTANCE // Current instance",
 "Impact Pack 的 YOLO 检测器（UltralyticsDetectorProvider）——FaceDetailer 用 face_yolov8 这类模型检测脸必须装它。": "Impact Pack's YOLO detector (UltralyticsDetectorProvider). Required for FaceDetailer to detect faces with models like face_yolov8.",

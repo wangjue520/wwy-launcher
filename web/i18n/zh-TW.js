@@ -141,7 +141,7 @@ WWYI18N.add("zh-TW", {
 "HF 私有中转 · 未启用": "HF 私有中轉 · 未啟用",
 "HF 访问令牌": "HF 存取權杖",
 "HF 镜像 hf-mirror": "HF 鏡像 hf-mirror",
-"Hugging Face · 私有仓库（云端下载慢）": "Hugging Face · 私有倉庫（雲端下載慢）",
+"Hugging Face · 私有仓库（直传慢时用，要自己的令牌）": "Hugging Face · 私有倉庫（直傳慢時用，要自己的權杖）",
 "HuggingFace 官方": "HuggingFace 官方",
 "INSTANCE // 当前实例": "INSTANCE // 目前實例",
 "Impact Pack 的 YOLO 检测器（UltralyticsDetectorProvider）——FaceDetailer 用 face_yolov8 这类模型检测脸必须装它。": "Impact Pack 的 YOLO 偵測器（UltralyticsDetectorProvider）——FaceDetailer 用 face_yolov8 這類模型偵測臉部必須裝它。",

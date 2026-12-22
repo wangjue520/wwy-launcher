@@ -572,7 +572,7 @@
     el("tools").querySelector("#x-repo").parentElement.hidden=true;
     page("launcher").insertAdjacentHTML("afterbegin",`<div class="card x-area" data-local-only id="x-prefs"><div class="card-title">本地与仙宫云<span class="card-title-hint" id="x-relay-state"></span></div>
       <button class="btn" id="x-connect-prefs">连接仙宫云</button><div id="x-transfer-prefs" hidden>
-      <div class="form-grid"><label>文件中转方式</label><select id="x-method"><option value="auto">自动（推荐）· 已有就跳过 → 多路直传</option><option value="direct">只用多路直传（不需要账号）</option><option value="oss">阿里云 OSS · 自有私有桶</option><option value="hf">Hugging Face · 私有仓库（云端下载慢）</option></select></div>
+      <div class="form-grid"><label>文件中转方式</label><select id="x-method"><option value="auto">自动（推荐）· 已有就跳过 → 多路直传</option><option value="direct">只用多路直传（不需要账号）</option><option value="oss">阿里云 OSS · 自有私有桶</option><option value="hf">Hugging Face · 私有仓库（直传慢时用，要自己的令牌）</option></select></div>
       <div class="x-row"><button class="btn" id="x-relay-test">测一下上传速度</button><span class="hint" id="x-relay-result">需要当前实例开机；测完自动删除测试文件。</span></div>
       <div id="x-provider"></div><div class="hint">云端已有的同一文件直接跳过；启动器目录里认得的模型由云端直接下载。中转成功或失败都会清理临时文件。</div>
       <label class="chk-row"><input type="checkbox" id="x-ai-enabled"><i></i><span>当前实例的 WWY 插件使用本机 AI 接口</span></label>

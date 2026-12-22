@@ -141,7 +141,7 @@ WWYI18N.add("ja", {
 "HF 私有中转 · 未启用": "HF プライベート中継 · 無効",
 "HF 访问令牌": "HF アクセストークン",
 "HF 镜像 hf-mirror": "HF ミラー hf-mirror",
-"Hugging Face · 私有仓库（云端下载慢）": "Hugging Face · プライベートリポジトリ（クラウドでのDLは遅め）",
+"Hugging Face · 私有仓库（直传慢时用，要自己的令牌）": "Hugging Face · プライベートリポジトリ（直接転送が遅いとき用、自分のトークンが必要）",
 "HuggingFace 官方": "HuggingFace 公式",
 "INSTANCE // 当前实例": "INSTANCE // 現在のインスタンス",
 "Impact Pack 的 YOLO 检测器（UltralyticsDetectorProvider）——FaceDetailer 用 face_yolov8 这类模型检测脸必须装它。": "Impact Pack の YOLO 検出器（UltralyticsDetectorProvider）。FaceDetailer で face_yolov8 などのモデルを使って顔を検出するには必須です。",
