@@ -656,7 +656,9 @@ def oss_relay(path, config, receive, report):
 
 def relay(path, token, receive, report):
     """One private, random model repo per transfer. Give Linux only a time-limited download URL."""
-    from huggingface_hub import HfApi
+    from huggingface_hub import HfApi, constants
+    # 不走 Xet：它的上传服务器离国内 / 日本都远，同一个 46 MB 文件实测 0.4 MB/s，走普通上传 2.7～4.3 MB/s
+    constants.HF_HUB_DISABLE_XET = True
     api = HfApi(endpoint="https://huggingface.co", token=token)
     repo = None
     try:
