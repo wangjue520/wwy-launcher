@@ -164,11 +164,11 @@ def trainer_models_dir(trainer_root):
     return os.path.join(root, "models", "taggers")
 
 
-def _incomplete_left(d):
+def _incomplete_left(d, exts=(".part", ".incomplete")):
     """目录里有没下完的东西（我们的 .part、huggingface_hub 的 .incomplete）"""
     for dp, dirs, fs in os.walk(d):
         for f in fs:
-            if f.endswith((".part", ".incomplete")):
+            if f.endswith(exts):
                 return True
     return False
 
@@ -181,7 +181,9 @@ def is_complete(d):
     if not d or not os.path.isfile(os.path.join(d, "config.json")):
         return False
     if os.path.isfile(os.path.join(d, MARK)):
-        return not _incomplete_left(d)
+        # 有标记时不看 .incomplete：新版 huggingface_hub 每次重试都另建临时文件，换线路 / 中断后留下的是接不上的废文件，
+        # 模型后来已经下全、校验过了，不能因为它一直显示「没下载」
+        return not _incomplete_left(d, (".part",))
     idx = os.path.join(d, "model.safetensors.index.json")
     try:
         if os.path.isfile(idx):

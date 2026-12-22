@@ -160,6 +160,17 @@ class LocateTest(Tmp):
         _touch(os.path.join(d3, "model.safetensors"))
         self.assertTrue(vc.is_complete(d3))
 
+    def test_is_complete_ignores_hub_leftovers_when_marked(self):
+        """新版 huggingface_hub 换线路 / 中断后留下的 .incomplete 是废文件：有完成标记就算下好了"""
+        left = os.path.join(".cache", "huggingface", "download", "x.8a163161.incomplete")
+        d = _model_dir(os.path.join(self.tmp, "m4"))
+        _touch(os.path.join(d, left))
+        self.assertTrue(vc.is_complete(d))
+        d2 = os.path.join(self.tmp, "m5")
+        _model_dir(d2, marker=False)
+        _touch(os.path.join(d2, left))
+        self.assertFalse(vc.is_complete(d2))   # 没有标记：可能真的正在下
+
     def test_model_list_reports_where(self):
         trainer = _make_trainer(os.path.join(self.tmp, "trainer"))
         _model_dir(os.path.join(trainer, "models", "taggers", vc.model_dirname(vc.VLM_MODELS["toriigate"]["repo"])))
