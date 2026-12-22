@@ -20,7 +20,6 @@ PACKAGES = {
     "paramiko": "paramiko>=3.5,<5",                         # SSH 通道
     "huggingface_hub": "huggingface_hub>=0.34,<2",          # 可选的 HF 中转
     "alibabacloud_oss_v2": "alibabacloud-oss-v2>=1.4,<2",   # 可选的 OSS 中转
-    "modelscope_hub": "modelscope-hub==0.7.3",              # 魔搭中转，接口按这个版本写的
 }
 
 # 启动器运行时已经加载、不能在进程里换版本的库：cffi 的 .pyd 换了版本，

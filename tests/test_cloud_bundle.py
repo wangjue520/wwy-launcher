@@ -15,7 +15,6 @@ cloud_detectors.FILES = []
 cloud_mirror.KINDS = dict.fromkeys(cloud_mirror.KINDS, False)
 import cloud_files as cf
 import cloud_queue as cq
-import cloud_relay as cr
 import cloud_worker as worker
 from cloud_transport import CloudError
 from launcher_api import cloud
@@ -25,15 +24,14 @@ MIB = 1 << 20
 
 class PureTests(unittest.TestCase):
     def test_block_for_small_files_use_all_connections(self):
-        self.assertEqual(cf.block_for(200 * MIB, 12), 8 * MIB)          # 大文件照旧 8 MiB
-        b = cf.block_for(2 * MIB, 8)                                      # 2 MB 的图：8 路
-        self.assertEqual(b, 256 << 10)
-        self.assertEqual(-(-2 * MIB // b), 8)
-        b = cf.block_for(46 * MIB, 12)                                    # 46 MB 的 LoRA：12 路
-        self.assertEqual(-(-46 * MIB // b), 12)
-        self.assertEqual(b % (64 << 10), 0)
+        self.assertEqual(cf.block_for(4 << 30, cf.LANES), MIB)            # 大文件 1 MiB 一块
+        self.assertEqual(cf.block_for(2 * MIB, 8), cf.MIN_BLOCK)          # 2 MB 的图：8 路
+        for size in (46 * MIB, 139 * MIB):                                # LoRA：每条连接至少分到 3 块
+            b = cf.block_for(size, cf.LANES)
+            self.assertGreaterEqual(-(-size // b), cf.LANES * 3)
+            self.assertEqual(b % (64 << 10), 0)
         self.assertEqual(cf.block_for(10 << 10, 12), cf.MIN_BLOCK)        # 太小的不切碎
-        self.assertEqual(cf.block_for(16 * MIB, 1), 8 * MIB)
+        self.assertLessEqual(-(-(40 << 30) // cf.block_for(40 << 30, cf.LANES)), cf.MAX_BLOCKS)
 
     def test_bundles(self):
         big = cf.BUNDLE_FILE_MAX + 1
@@ -145,7 +143,7 @@ class BundleUploadTests(Offline):
         self.assertEqual(len(result["saved"]), 10)
         for p in paths:
             self.assertEqual((target/p.name).read_bytes(), p.read_bytes())
-        self.assertEqual(len(dials), 8)                                  # 一个包、8 路一起传
+        self.assertIn(len(dials), range(1, 9))                           # 一个包、最多 8 路；先连上的先领块
         self.assertEqual([p.name for p in root.iterdir() if p.name.startswith(".wwy")], [])
         again = f.upload_bundle(paths, "input")                          # 再传一次：全部跳过
         self.assertEqual(len(again["skipped"]), 10)
@@ -184,35 +182,6 @@ class BundleUploadTests(Offline):
         rows = list(cq.describe(self.s, "upload", dict(iid="a", paths=loras, role="LoRA"), "comfy"))
         self.assertEqual(len(rows), 3)
         self.assertFalse(any(r["_args"].get("bundle") for r in rows))
-
-
-class RelayUsableTests(unittest.TestCase):
-    def setUp(self):
-        cr._usable.clear()
-
-    def test_no_ticket_means_skip_and_is_cached(self):
-        with mock.patch.object(cr, "_ticket", side_effect=CloudError("魔搭没有返回可安全使用的临时下载地址")) as t:
-            self.assertFalse(cr.usable("tok", "me"))
-            self.assertFalse(cr.usable("tok", "me"))
-        self.assertEqual(t.call_count, 1)
-
-    def test_network_error_not_cached(self):
-        with mock.patch.object(cr, "_ticket", side_effect=OSError("down")) as t:
-            self.assertFalse(cr.usable("tok", "me"))
-            self.assertFalse(cr.usable("tok", "me"))
-        self.assertEqual(t.call_count, 2)
-
-    def test_redirect_ok(self):
-        with mock.patch.object(cr, "_ticket", return_value="https://x.oss.aliyuncs.com/a"):
-            self.assertTrue(cr.usable("tok", "me"))
-        self.assertFalse(cr.usable("", "me"))
-
-    def test_modelscope_raises_before_upload(self):
-        with mock.patch.object(cr, "usable", return_value=False), mock.patch.object(cr, "_account") as acc:
-            with self.assertRaises(CloudError) as cm:
-                cr.modelscope("p", "tok", "me", lambda u: None, lambda t: None)
-        self.assertEqual(str(cm.exception), cr.NO_TICKET)
-        acc.assert_not_called()
 
 
 class ImageKindTests(Offline):

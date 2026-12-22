@@ -1,11 +1,11 @@
 """Offline transfer regression tests. No accounts, external traffic or GPU."""
 import hashlib
-import io
 import json
 import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -25,7 +25,6 @@ MIB = 1 << 20
 
 class RelayTests(unittest.TestCase):
     def setUp(self):
-        cloud_relay._verified.clear()
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
@@ -36,72 +35,52 @@ class RelayTests(unittest.TestCase):
         self.s.api.call.side_effect = lambda op: {"list": [self.info] if op == "instances" else []}
         self.logs = []
         self.s.report = self.logs.append
-        self.s.modelscope = SECRET
-        self.s.modelscope_user = "demo"
         self.src = self.tmp/"training.zip"
         with self.src.open("wb") as stream:
             stream.truncate(6*MIB)
         self.f = cf.Files(self.s, mock.Mock(), self.tmp.as_posix(), "comfy")
         self.f.call = mock.Mock(return_value={"skip":False})
-        self.sdk = mock.Mock()
-        self.sdk.whoami.return_value.username = "demo"
-        self.sdk.get_repo.return_value = mock.Mock(private=True, gated=False)
-        self.sdk.repo_exists.return_value = False
-        self.client = self.patch(cr, "_client", return_value=self.sdk)
-        self.patch(cr.time, "sleep")
-        self.get = self.patch(cr.requests, "get")
-        self.ticket = "https://cdn-lfs-cn-1.modelscope.cn/sample?signature=short-lived"
-        self.redirect = self.get.return_value.__enter__.return_value
-        self.redirect.is_redirect = True
-        self.redirect.headers = {"Location":self.ticket}
 
     def patch(self, obj, name, **kw):
         p = mock.patch.object(obj, name, **kw)
         self.addCleanup(p.stop)
         return p.start()
 
-    def test_settings_restore_logout_and_disconnect(self):
+    def test_settings_restore_and_logout(self):
         self.s.remember = True
-        self.s.modelscope = self.s.modelscope_user = ""
-        r = self.s.request("modelscope", {"token":SECRET})
-        self.assertEqual(r, dict(ok=True, modelscope=True, modelscope_user="demo"))
-        self.assertFalse(self.s.request("relay_method", {"method":"bogus"})["ok"])
+        for method in ("bogus", "modelscope"):
+            self.assertFalse(self.s.request("relay_method", {"method":method})["ok"])
         for method in cr.METHODS:
             self.assertEqual(self.s.request("relay_method", {"method":method}), dict(ok=True, relay_method=method))
-        self.assertNotIn(SECRET.encode(), self.s.file.read_bytes())
-        self.assertEqual(json.loads(ct.protect(self.s.file.read_bytes(), True))["modelscope"], SECRET)
-        api = self.s.api
-        with mock.patch.object(ct, "XGC", return_value=api):
+        with mock.patch.object(ct, "XGC", return_value=self.s.api):
             login = self.s.request("login", {"restore":True})
-        for result in [login, self.s.request("refresh", {})]:
-            self.assertTrue(result["modelscope"])
-            self.assertEqual(result["modelscope_user"], "demo")
-            self.assertEqual(result["relay_method"], method)
-            self.assertNotIn(SECRET, repr(result))
-        self.assertEqual(self.s.request("modelscope", {"token":""}),
-                         dict(ok=True, modelscope=False, modelscope_user=""))
-        self.assertFalse(json.loads(ct.protect(self.s.file.read_bytes(), True))["modelscope"])
+        self.assertEqual(login["relay_method"], method)
+        self.assertEqual(self.s.request("refresh", {})["relay_method"], method)
+        with mock.patch.object(self.s, "save", side_effect=OSError(SECRET)):
+            self.assertFalse(self.s.request("relay_method", {"method":"auto"})["ok"])
+        self.assertEqual(self.s.relay_method, method)
         self.s.request("logout", {})
         self.assertEqual(self.s.relay_method, "auto")
 
-    def test_bad_token_and_save_failure_do_not_replace_account(self):
-        self.sdk.whoami.side_effect = ValueError(SECRET)
-        result = self.s.request("modelscope", {"token":"new"})
-        self.assertEqual(result, dict(ok=False, error="令牌无效或没有创建私有仓库权限"))
-        self.assertNotIn(SECRET, str(self.logs))
-        with mock.patch.object(self.s, "save", side_effect=OSError(SECRET)):
-            self.assertFalse(self.s.request("modelscope", {"token":""})["ok"])
-        self.assertEqual(self.s.modelscope, SECRET)
+    def test_old_modelscope_settings_fall_back_to_auto_and_token_is_dropped(self):
+        old = dict(token="fake-xgc", relay_method="modelscope", modelscope=SECRET, modelscope_user="demo")
+        self.s.file.write_bytes(ct.protect(json.dumps(old).encode()))
+        with mock.patch.object(ct, "XGC", return_value=self.s.api):
+            login = self.s.request("login", {"restore":True})
+        self.assertTrue(login["ok"])
+        self.assertEqual(login["relay_method"], "auto")
+        self.assertNotIn("modelscope", login)
+        saved = ct.protect(self.s.file.read_bytes(), True)
+        self.assertNotIn(SECRET, saved if isinstance(saved, str) else saved.decode())
 
     def test_skip_before_catalog_or_relay(self):
         self.f.call.return_value = dict(skip=True)
         matched = self.patch(self.f, "matched")
         self.f.upload(self.src, "input")
         matched.assert_not_called()
-        self.client.assert_not_called()
         self.assertEqual(self.f.call.call_count, 1)
 
-    def test_catalog_prefers_modelscope_then_mirror_then_relay_then_direct(self):
+    def test_catalog_prefers_modelscope_then_mirror_then_direct(self):
         src = self.tmp / "x.safetensors"
         self.src.rename(src)
         sha = hashlib.sha256(src.read_bytes()).hexdigest()
@@ -118,16 +97,15 @@ class RelayTests(unittest.TestCase):
                 mock.patch.object(self.f, "_direct", side_effect=lambda *a:routes.append("direct")):
             self.f.upload(src, "LoRA")
         self.assertEqual(routes, ["目录直下 · 魔搭", "目录直下 · hf-mirror.com",
-                                  "目录直下 · huggingface.co", "魔搭中转", "direct"])
-        self.sdk.delete_files.assert_called_once()   # 云端没收下：中转文件也要删
-        self.sdk.delete_repo.assert_not_called()
+                                  "目录直下 · huggingface.co", "direct"])
 
-    def test_catalog_success_never_creates_repository(self):
+    def test_catalog_success_never_uploads(self):
         src = self.tmp / "x.safetensors"
         self.src.rename(src)
         self.patch(self.f, "matched", return_value=[("魔搭", "https://modelscope.cn/model", False)])
+        direct = self.patch(self.f, "_direct")
         self.f.upload(src, "LoRA")
-        self.client.assert_not_called()
+        direct.assert_not_called()
         self.assertEqual(self.f.call.call_args.kwargs["route"], "目录直下 · 魔搭")
 
     def test_forced_and_threshold(self):
@@ -136,60 +114,30 @@ class RelayTests(unittest.TestCase):
         self.patch(self.f, "matched", side_effect=AssertionError)
         direct = self.patch(self.f, "_direct")
         relay = self.patch(self.f, "_relay", side_effect=TimeoutError)
-        for method in ("direct", "oss", "hf", "modelscope"):
+        for method in ("direct", "oss", "hf"):
             self.s.relay_method = method
             self.f.upload(self.src, "input")
-        self.assertEqual([c.args[2] for c in relay.call_args_list], ["oss","hf","modelscope"])
-        self.assertEqual(direct.call_count, 4)
-        with self.src.open("wb") as stream:
-            stream.truncate(cf.RELAY_FLOOR)
-        self.f.upload(self.src, "input")
-        self.assertEqual(relay.call_count, 3)
-        self.assertEqual(direct.call_count, 5)
+        self.assertEqual([c.args[2] for c in relay.call_args_list], ["oss","hf"])
+        self.assertEqual(direct.call_count, 3)      # 中转失败的两次也退回直传
 
-    def test_private_zip_verified_and_ticket_only(self):
-        self.f.upload(self.src, "input")
-        repo = "demo/wwy-transfer"   # 固定私有中转仓库，不存在才建
-        self.sdk.create_repo.assert_called_once_with(repo, "model", visibility="private")
-        self.sdk.upload_file.assert_called_once()
-        name = self.sdk.upload_file.call_args.args[3]
-        self.assertRegex(name, r"^tmp/[a-f0-9]{32}\.bin$")
-        self.assertIn("FilePath=" + name, self.get.call_args.args[0])
-        # 只删这次的临时文件（写权限就够），不删仓库（要额外的删除权限）
-        self.sdk.delete_files.assert_called_once_with(repo, "model", [name], commit_message="wwy: cleanup")
-        self.sdk.delete_repo.assert_not_called()
-        self.sdk.repo_exists.return_value = True
-        self.f.upload(self.src, "input")
-        self.sdk.create_repo.assert_called_once()
-        args = self.f.call.call_args.kwargs
-        self.assertEqual(args["url"], self.ticket)
-        self.assertEqual(args["sha"], hashlib.sha256(self.src.read_bytes()).hexdigest())
-        self.assertEqual(self.get.call_args.kwargs["headers"]["Authorization"], "Bearer "+SECRET)
-        self.assertFalse(self.get.call_args.kwargs["allow_redirects"])
-        self.assertNotIn(SECRET, str(self.f.call.call_args_list) + str(self.logs))
-        self.assertTrue(any("MB/s" in line for line in self.logs))
-        ssh = mock.MagicMock()
-        ch = ssh.get_transport.return_value.open_session.return_value
-        ch.makefile.return_value.readline.return_value = b'{"result":{}}'
-        ct.remote(ssh, self.logs.append, "receive", **args)
-        self.assertNotIn(SECRET, repr(ch.mock_calls))
-        self.assertNotIn(self.ticket, repr(ch.exec_command.call_args))
-        self.assertIn(self.ticket, repr(ch.sendall.call_args))
+    def test_auto_without_relay_account_goes_direct(self):
+        self.patch(self.f, "matched", return_value=[])
+        direct = self.patch(self.f, "_direct")
+        relay = self.patch(self.f, "_relay")
+        src = self.tmp/"big.safetensors"
+        with src.open("wb") as stream:
+            stream.truncate(11*MIB)
+        self.f.upload(src, "LoRA")
+        relay.assert_not_called()
+        direct.assert_called_once()
 
     def test_cleanup_failure_not_masked_by_fallback_or_cancel(self):
-        self.sdk.delete_files.side_effect = RuntimeError(SECRET)
         direct = self.patch(self.f, "_direct")
-        # 已经传到云端、只是临时文件删不掉：报 CleanupError（队列记为完成带提示），不再走直传重传
-        with self.assertRaisesRegex(cr.CleanupError, "已传到云端.*demo/wwy-transfer") as ctx:
+        self.s.relay_method = "oss"
+        self.patch(self.f, "_relay", side_effect=cr.CleanupError("OSS 清理失败"))
+        with self.assertRaises(cr.CleanupError):
             self.f.upload(self.src, "input")
-        self.assertNotIn(SECRET, str(ctx.exception)+repr(self.logs))
-        self.assertEqual(self.sdk.delete_files.call_count, 3)   # 重试 3 次
         direct.assert_not_called()
-        # 上传本身失败：不是清理问题，照常退回直传
-        self.sdk.upload_file.side_effect = RuntimeError(SECRET)
-        self.f.upload(self.src, "input")
-        direct.assert_called_once()
-        self.s.cancel.set()
         self.s.execute = mock.Mock(side_effect=lambda *a: self.cancel_failure())
         self.s.bindings["xyz"] = dict(kind="comfy")
         req = dict(iid="xyz", paths=[str(self.src)], role="input")
@@ -198,23 +146,6 @@ class RelayTests(unittest.TestCase):
     def cancel_failure(self):
         self.s.cancel.set()
         raise cr.CleanupError("清理失败")
-
-    def test_private_check_upload_error_and_unsafe_ticket(self):
-        direct = self.patch(self.f, "_direct")
-        self.sdk.get_repo.return_value.private = False
-        self.f.upload(self.src, "input")
-        self.sdk.upload_file.assert_not_called()
-        self.sdk.get_repo.return_value.private = True
-        self.sdk.upload_file.side_effect = RuntimeError(SECRET)
-        self.f.upload(self.src, "input")
-        self.sdk.upload_file.side_effect = None
-        for bad in [self.ticket + SECRET, "http://x.modelscope.cn/test", "https://untrusted.test/test"]:
-            self.redirect.headers["Location"] = bad
-            self.f.upload(self.src, "input")
-        self.assertEqual(direct.call_count, 5)
-        self.assertEqual(self.sdk.delete_files.call_count, 3)   # 只有传上去了的三次要删中转文件
-        self.sdk.delete_repo.assert_not_called()
-        self.assertNotIn(SECRET, repr(self.logs) + repr(self.f.call.call_args_list))
 
     def test_worker_sha_rejects_corrupt_payload(self):
         dest = self.tmp/"out"
@@ -226,7 +157,7 @@ class RelayTests(unittest.TestCase):
         with mock.patch.object(worker.urllib.request, "urlopen") as get, mock.patch.object(worker,"emit") as emit:
             get.return_value.__enter__.return_value = response
             with self.assertRaisesRegex(ValueError, "SHA-256"):
-                worker.receive(dict(dest=dest, part=part, url=self.ticket, route="魔搭中转",
+                worker.receive(dict(dest=dest, part=part, url="https://example.test/x", route="OSS 中转",
                                     size=3, sha=hashlib.sha256(b"xyz").hexdigest()))
             self.assertIn("MB/s", emit.call_args.kwargs["progress"])
         self.assertFalse(dest.exists() or part.exists())
@@ -281,12 +212,12 @@ class RelayTests(unittest.TestCase):
             return ssh
         f.connect = connect
         f._direct(path, target, chunks, block)
-        self.assertEqual(len(clients), 13)
+        self.assertLessEqual(len(clients), min(cf.LANES, 16) + 1)     # 只有断的那条重连一次
         self.assertTrue(all(c.close.call_count == 1 for c in clients))
         self.assertEqual(sorted(offsets), sorted(list(range(0, len(data), block))+[block]))
         self.assertEqual(Path(target["dest"]).read_bytes(), data)
         self.assertFalse(f.client.open_sftp.called)
-        self.assertEqual(cf.Files(self.s, None,"","",connections=100).connections,16)
+        self.assertEqual(cf.Files(self.s, None,"","",connections=1000).connections, cf.LANES)
         Path(target["dest"]).unlink()
         failures[0] = 3
         f.connections = 1
@@ -297,18 +228,59 @@ class RelayTests(unittest.TestCase):
         self.assertNotIn(0, offsets)
         self.assertEqual(Path(target["dest"]).read_bytes(), data)
 
+    def test_lanes_that_cannot_connect_hand_their_blocks_to_the_others(self):
+        path = self.tmp/"source.bin"
+        block = 4096
+        data = os.urandom(block*24)
+        path.write_bytes(data)
+        chunks = [hashlib.sha256(data[i:i+block]).hexdigest() for i in range(0, len(data), block)]
+        target = dict(dest=(self.tmp/"target").as_posix(), size=len(data), sha=hashlib.sha256(data).hexdigest())
+        f = self.f
+        f.call = lambda op, **kw: worker.run(dict(op=op, **kw))
+        f.connections = 12
+        lock, state = threading.Lock(), dict(now=0, peak=0, dials=0)
+
+        class Writer:
+            def __init__(self, part, mode): self.stream = open(part, mode)
+            def __enter__(self): return self
+            def __exit__(self, *args): self.stream.close()
+            def set_pipelined(self, flag): pass
+            def seek(self, pos): self.stream.seek(pos)
+            def write(self, piece): self.stream.write(piece)
+
+        def connect():
+            with lock:
+                state["dials"] += 1
+                state["now"] += 1
+                state["peak"] = max(state["peak"], state["now"])
+                first = state["dials"] == 1
+            threading.Event().wait(.02)
+            with lock:
+                state["now"] -= 1
+            if not first:
+                raise ConnectionRefusedError()
+            ssh = mock.MagicMock()
+            ssh.open_sftp.return_value.__enter__.return_value.open.side_effect = Writer
+            return ssh
+        f.connect = connect
+        with mock.patch.object(cf.time, "sleep"):
+            f._direct(path, target, chunks, block)
+        self.assertEqual(Path(target["dest"]).read_bytes(), data)
+        self.assertLessEqual(state["peak"], cf.DIALS)
+
     def test_speed_ops_only_running_and_cleanup(self):
         self.info["status"] = "shutdown"
         connect = self.patch(ct, "connect")
         self.assertFalse(self.s.request("relay_test",dict(iid="xyz"))["ok"])
         connect.assert_not_called()
         self.info["status"] = "running"
+        self.s.oss = {"key":"fake"}
         direct = self.patch(cf.Files, "_direct", return_value=dict(method="direct",label="多连接直传",up_mbps=.55))
-        relay = self.patch(cf.Files, "_relay", return_value=dict(method="modelscope", label="魔搭中转",
+        relay = self.patch(cf.Files, "_relay", return_value=dict(method="oss", label="OSS 中转",
                                                               up_mbps=3.0, down_mbps=30.0,total_mbps=2.5))
         calls = self.patch(cf.Files, "call")
         r = self.s.request("relay_test",dict(iid="xyz"))
-        self.assertEqual(r,dict(ok=True,results=[direct.return_value,relay.return_value],best="modelscope",failed=[]))
+        self.assertEqual(r,dict(ok=True,results=[direct.return_value,relay.return_value],best="oss",failed=[]))
         self.assertEqual(direct.call_args.args[1]["size"],16*MIB)
         self.assertEqual(direct.call_args.args[1]["sha"],relay.call_args.args[1]["sha"])
         self.assertFalse(direct.call_args.args[0].exists())
@@ -316,7 +288,7 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(calls.call_args_list[0].kwargs,calls.call_args_list[1].kwargs)
         relay.side_effect = TimeoutError(SECRET)
         r = self.s.request("relay_test",dict(iid="xyz"))
-        self.assertEqual(r["failed"], ["modelscope"])
+        self.assertEqual(r["failed"], ["oss"])
         self.assertEqual(r["best"],"direct")
         self.assertNotIn(SECRET,repr(r))
         relay.side_effect = cr.CleanupError("清理失败")
@@ -328,8 +300,8 @@ class RelayTests(unittest.TestCase):
         folder = self.tmp/("wwy-speed-"+key)
         with mock.patch.object(worker, "SPEED_ROOT", self.tmp):
             worker.run(dict(op="speed_start", key=key))
-            for name in ("direct","modelscope","hf","oss",".wwy-"+"d"*64+".part",
-                         "modelscope."+"b"*32+".part"):
+            for name in ("direct","hf","oss",".wwy-"+"d"*64+".part",
+                         "oss."+"b"*32+".part"):
                 (folder/name).touch()
             worker.run(dict(op="speed_clean", key=key))
             self.assertFalse(folder.exists())
@@ -346,12 +318,3 @@ class RelayTests(unittest.TestCase):
                 self.f.relay_test()
         self.assertEqual(remote.call_args.args[2], "speed_clean")
         self.f.connect.return_value.close.assert_called_once()
-
-    def test_upload_meter(self):
-        m = cr._Meter(io.BytesIO(b"abcdefgh"), self.logs.append, 8)
-        self.assertEqual(len(m), 8)
-        self.assertEqual(m.read(4), b"abcd")
-        self.assertEqual(m.read(4), b"efgh")
-        self.assertIn("100%", self.logs[-1])
-        self.assertIn("MB/s", self.logs[-1])
-

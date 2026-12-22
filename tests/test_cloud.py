@@ -447,8 +447,8 @@ class CloudTest(unittest.TestCase):
     def test_transfer_resume(self):
         root = self.tmp/"server"
         src=self.tmp/"example.safetensors"
-        block=8<<20
-        data=b"a"*block+b"b"*block+b"tail"
+        block=1<<20
+        data=b"".join(c*block for c in (b"a",b"b",b"c",b"d"))+b"tail"
         src.write_bytes(data)
         dest=root/"models"/"loras"/src.name
         dest.parent.mkdir(parents=True)
@@ -468,15 +468,16 @@ class CloudTest(unittest.TestCase):
             ssh=mock.MagicMock()
             ssh.open_sftp.return_value.__enter__.return_value.open.side_effect=Stream
             return ssh
-        # 1 路连接时还是 8 MiB 一块（连接多时小文件会切小块，见 test_cloud_bundle）
+        # 1 路连接时 1 MiB 以内一块（见 test_cloud_bundle）
         f=files.Files(self.s,mock.Mock(),root.as_posix(),"comfy",connect=connect,connections=1)
         f.call=lambda op,**kwargs:worker.run(dict(op=op,**kwargs))
         f.upload(src,"LoRA")
-        self.assertEqual(sorted(writes),list(range(block,block*2+1,256<<10)))
+        self.assertEqual(sorted(writes),list(range(block,block*4+1,256<<10)))
         self.assertEqual(dest.read_bytes(),data)
         self.assertFalse(part.exists())
+        written=len(writes)
         f.upload(src,"LoRA")
-        self.assertEqual(len(writes),33)
+        self.assertEqual(len(writes),written)
         src.write_bytes(b"different")
         with self.assertRaises(ValueError):
             f.upload(src,"LoRA")
