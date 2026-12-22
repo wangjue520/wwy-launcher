@@ -64,14 +64,14 @@ def describe(session, kind, req, app):
         for group in cf.bundles(sized):
             if len(group) == 1:
                 continue
-            args = {"iid": req["iid"], "connections": max(1, min(16, int(req.get("connections", 12)))),
+            args = {"iid": req["iid"], "connections": max(1, min(cf.LANES, int(req.get("connections", cf.LANES)))),
                     "paths": group, "role": req["role"], "bundle": True}
             name = f"{cf.name_of(Path(group[0]).name)} 等 {len(group)} 个文件（打包上传）"
             yield dict(id=uuid.uuid4().hex, iid=req["iid"], kind=kind, name=name,
                        size=sum(sizes[p] for p in group), added=time.time(), _args=args, _app=app)
         entries = [g[0] for g in cf.bundles(sized) if len(g) == 1]
     for value in entries:
-        args = {"iid": req["iid"], "connections": max(1, min(16, int(req.get("connections", 12))))}
+        args = {"iid": req["iid"], "connections": max(1, min(cf.LANES, int(req.get("connections", cf.LANES))))}
         if kind == "pull":
             dest = files._pull_dest(req["group"], value, req["local"])
             name, size = dest.name, 0
@@ -132,6 +132,7 @@ class Transfers:
                     if (row["kind"] not in LEGACY | {"plugin", "script", "pull"} or row["iid"] != row["_args"]["iid"]
                             or not isinstance(row["_args"], dict) or row["_app"] not in ("comfy","webui","trainer")):
                         raise ValueError()
+                    row["_args"].pop("connections", None)     # 旧版存的 12 条，按现在的条数来
                     if row["status"] in ("queued", "running"):
                         self.paused.add(row["iid"])
                     if row["status"] == "running":

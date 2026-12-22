@@ -82,7 +82,7 @@
   const goPage=n=>App.showPage?.(n);
   let cfgSupported=null,cfgCmd={},cfgRestart="";
   let lastKey="",syncTimer=0,syncGeneration=0,syncText="",lastStatus="",targetSerial=0;
-  let modelSource="cloud",syncEnabled=true,mirror={webui:true,comfy:false,trainer:true},relay="auto",msOn=false,msUser="",finishing=false,abortFinish=false;
+  let modelSource="cloud",syncEnabled=true,mirror={webui:true,comfy:false,trainer:true},relay="auto",finishing=false,abortFinish=false;
   let refreshPending=false, refreshEpoch=0, lastRefresh=0, lastAttempt=0, refreshError="";
   const refreshPages=["instances","launch","versions","deploy"];
   function refreshStatus(){
@@ -486,7 +486,7 @@
         setTimeout(identify,50);
       }
     }
-    el("relay-state").textContent=({auto:msOn?"自动 · 魔搭中转":"自动 · 多路直传（连上魔搭会快很多）",modelscope:"魔搭中转",direct:"多路直传",oss:"阿里云 OSS",hf:"Hugging Face"})[relay]||"";
+    el("relay-state").textContent=({auto:"自动 · 多路直传",direct:"多路直传",oss:"阿里云 OSS",hf:"Hugging Face"})[relay]||"";
   }
   function route(n){
     if(!enabled)return false;
@@ -572,10 +572,7 @@
     el("tools").querySelector("#x-repo").parentElement.hidden=true;
     page("launcher").insertAdjacentHTML("afterbegin",`<div class="card x-area" data-local-only id="x-prefs"><div class="card-title">本地与仙宫云<span class="card-title-hint" id="x-relay-state"></span></div>
       <button class="btn" id="x-connect-prefs">连接仙宫云</button><div id="x-transfer-prefs" hidden>
-      <div class="form-grid"><label>文件中转方式</label><select id="x-method"><option value="auto">自动（推荐）· 已有就跳过 → 魔搭 → 多路直传</option><option value="modelscope">只用魔搭中转</option><option value="direct">只用多路直传（不需要账号）</option><option value="oss">阿里云 OSS · 自有私有桶</option><option value="hf">Hugging Face · 私有仓库（云端下载慢）</option></select></div>
-      <div class="x-ms card-lite" id="x-ms-box"><div class="x-row"><b>魔搭中转</b><span class="hint" id="x-ms-state">未连接</span></div>
-        <div class="hint">本机到仙宫云直传很慢；连上魔搭后，上传的模型和插件先经过你魔搭账号下的私有仓库，传完自动删掉里面的临时文件。很小的文件和网页画面仍然直连；云端的图片、视频用多条线路同时取回，不经过魔搭。只需设置一次：注册魔搭 → 打开「访问令牌」页 → 复制 SDK 令牌粘贴到下面。</div>
-        <div class="x-row"><button class="btn" id="x-ms-page">打开魔搭令牌页</button><input id="x-ms-token" class="x-flex" type="password" autocomplete="off" placeholder="粘贴魔搭 SDK 令牌"><button class="btn btn-primary" id="x-ms-on">连接</button><button class="btn" id="x-ms-off" hidden>断开</button></div></div>
+      <div class="form-grid"><label>文件中转方式</label><select id="x-method"><option value="auto">自动（推荐）· 已有就跳过 → 多路直传</option><option value="direct">只用多路直传（不需要账号）</option><option value="oss">阿里云 OSS · 自有私有桶</option><option value="hf">Hugging Face · 私有仓库（云端下载慢）</option></select></div>
       <div class="x-row"><button class="btn" id="x-relay-test">测一下上传速度</button><span class="hint" id="x-relay-result">需要当前实例开机；测完自动删除测试文件。</span></div>
       <div id="x-provider"></div><div class="hint">云端已有的同一文件直接跳过；启动器目录里认得的模型由云端直接下载。中转成功或失败都会清理临时文件。</div>
       <label class="chk-row"><input type="checkbox" id="x-ai-enabled"><i></i><span>当前实例的 WWY 插件使用本机 AI 接口</span></label>
@@ -649,7 +646,6 @@
     });
     change("method",async()=>{
       const selected=el("method").value;
-      if(selected==="modelscope"&&!msOn)el("ms-token").focus();
       if(selected==="oss"||selected==="hf"){
         el(selected+"-label").parentElement.open=true;
         el(selected==="oss"?"hf-label":"oss-label").parentElement.open=false;
@@ -658,10 +654,6 @@
       if(r?.ok)relay=r.relay_method||selected;else if(r?.error)fail(r.error);
       refreshWorkspace();
     });
-    on("ms-page",()=>App.api.open_url("https://modelscope.cn/my/myaccesstoken"));
-    on("ms-on",()=>{const token=el("ms-token").value.trim();el("ms-token").value="";if(token)call("modelscope",{token});else el("ms-token").focus();});
-    el("ms-token").addEventListener("keydown",e=>{if(e.key==="Enter")el("ms-on").click();});
-    on("ms-off",async()=>{if(await App.confirm("断开魔搭中转","之后上传改走多路直传，速度会慢很多。令牌会从本机删除。","断开"))call("modelscope",{token:""});});
     on("relay-test",async()=>{
       const i=current();
       if(!isOn(i))return fail("请先启动当前实例，再测上传速度");
@@ -710,11 +702,6 @@
     el("cancel").hidden=!busyFor(iid());
     strips();
   }
-  function setMs(){
-    el("ms-state").textContent=msOn?"已连接"+(msUser?" · "+msUser:""):"未连接";
-    el("ms-state").classList.toggle("ok",msOn);
-    el("ms-on").hidden=el("ms-token").hidden=el("ms-page").hidden=msOn;el("ms-off").hidden=!msOn;
-  }
   function setHf(on){el("hf-label").textContent="HF 私有中转 · "+(on?"已启用":"未启用");}
   function render(r,prefer,refreshing=false){
     if("sync_enabled" in r)syncEnabled=r.sync_enabled;
@@ -758,7 +745,6 @@
     }
     if("relay_method" in r)relay=r.relay_method||"auto";
     else if("hf" in r || "oss" in r)relay=r.oss?"oss":r.hf?"hf":relay;
-    if("modelscope" in r){msOn=!!r.modelscope;msUser=r.modelscope_user||"";setMs();}
     if(r.log!==undefined)writeLog(r.log);
     if("hf" in r)setHf(r.hf);
     if("oss" in r)el("oss-label").textContent="阿里云 OSS 私有中转 · "+(r.oss?"已启用":"未启用");
@@ -856,7 +842,7 @@
       if(key)tasks.delete(key);
       if(account){el("main").inert=false;el("login").inert=false;}
       // 设置页的中转操作有自己的提示，别把报错留在一键启动页的状态栏
-      const shown=["modelscope","relay_method"].includes(op)?"":last;
+      const shown=op==="relay_method"?"":last;
       if(!key||key===iid())notice(shown,!result?.ok,key);
       else if(shown)writeLog("["+shortName(key)+"] "+shown);
       cards();manager();refreshWorkspace();

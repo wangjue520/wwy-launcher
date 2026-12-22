@@ -35,14 +35,14 @@ _OPS = frozenset("""
     detect_kind ai_preference save_options snapshot send log inspect sync_outputs model_index
     model_detail model_words model_hash plugins plugin_move bridge plugin list pull upload catalog
     website sync_preference browser_target background_sync sync_stop perf perf_stop status cancel
-    config_get config_update tuning modelscope relay_method relay_test images sync_state
+    config_get config_update tuning relay_method relay_test images sync_state
     sync_folder instance_page select_instance mirror_refresh mirror_switch balance
 """.split()) | cq.OPS
 
 
 _READS = {"log", "refresh", "images", "perf", "tuning", "config_get", "search_plugins", "instance_page",
           "model_index"}   # 只读：别因为输出同步等正在进行就被当成「实例正忙」拒绝
-_ACCOUNT = {"login", "logout", "oss", "hf", "modelscope", "relay_method", "favorite", "portal"}
+_ACCOUNT = {"login", "logout", "oss", "hf", "relay_method", "favorite", "portal"}
 
 
 def _locked(fn):
@@ -73,7 +73,6 @@ class Session:
         self.api = None
         self.hf = ""
         self.oss = {}
-        self.modelscope = self.modelscope_user = ""
         self.relay_method = "auto"
         self.images = []
         self.bindings = {}
@@ -242,7 +241,6 @@ class Session:
         if self.remember:
             self.home.mkdir(parents=True, exist_ok=True)
             data = json.dumps(dict(token=self.api.token, hf=self.hf, oss=self.oss, bindings=self.bindings,
-                                   modelscope=self.modelscope, modelscope_user=self.modelscope_user,
                                    relay_method=self.relay_method,
                                    pins=self.pins, current=self.current, ai_instances=self.ai_instances, labels=self.labels, favorites=self.favorites,
                                    image_kinds=self.image_kinds)).encode()
@@ -273,7 +271,6 @@ class Session:
             self.ai_instances.clear()
             self.known.clear()
             self.api, self.hf, self.current, self.oss = None, "", "", {}
-            self.modelscope = self.modelscope_user = ""
             self.relay_method = "auto"
             self.pins, self.bindings, self.images = {}, {}, []
             self.labels, self.favorites = {}, {}
@@ -309,9 +306,8 @@ class Session:
         self.remember = bool(saved or req.get("remember"))
         self.hf = saved.get("hf", "")
         self.oss = saved.get("oss", {})
-        self.modelscope = saved.get("modelscope", "")
-        self.modelscope_user = saved.get("modelscope_user", "")
-        self.relay_method = saved.get("relay_method", "auto")
+        method = saved.get("relay_method", "auto")
+        self.relay_method = method if method in cr.METHODS else "auto"     # 旧版选过已移除的魔搭中转
         self.bindings, self.pins = saved.get("bindings", {}), saved.get("pins", {})
         self.labels, self.favorites = saved.get("labels", {}), saved.get("favorites", {})
         self.image_kinds = {k: v for k, v in (saved.get("image_kinds") or {}).items() if v in ("webui", "comfy")}
@@ -408,7 +404,7 @@ class Session:
             if str(total).isdigit() and int(total) != len(rows):
                 warning += f" {name}总数 {total}，接口本次返回 {len(rows)}，请刷新或到控制台核对。"
         return dict(login=True, items=items, current=self.current, hf=bool(self.hf), oss=bool(self.oss), warning=warning,
-                    modelscope=bool(self.modelscope), modelscope_user=self.modelscope_user, relay_method=self.relay_method,
+                    relay_method=self.relay_method,
                     favorites=dict(self.favorites), remembered=self.remember,
                     sync_enabled=not (self.home/"sync.disabled").exists(), mirror=cloud_mirror.switches(self.home),
                     images=self.public_images())
@@ -557,8 +553,7 @@ class Session:
 
     @_locked
     def transfer_settings(self):
-        return dict(oss=dict(self.oss), hf=self.hf, modelscope=self.modelscope,
-                    modelscope_user=self.modelscope_user, relay_method=self.relay_method)
+        return dict(oss=dict(self.oss), hf=self.hf, relay_method=self.relay_method)
 
     def connect_ai(self, tunnel, iid, image):
         def active():
@@ -954,28 +949,17 @@ class Session:
             if req.get("kind") not in ("webui","comfy"):
                 raise CloudError("训练器不支持节点插件")
             return plugins._search_index(self.owner, req["q"], req["kind"]=="comfy")
-        if op in ("modelscope", "relay_method"):
-            if op == "modelscope":
-                if not isinstance(req.get("token"), str):
-                    raise CloudError("请提供魔搭 SDK 令牌")
-                token = req["token"].strip()
-                user = cr.username(token)
-            elif req.get("method") not in cr.METHODS:
+        if op == "relay_method":
+            if req.get("method") not in cr.METHODS:
                 raise CloudError("不支持的中转方式")
             with self._lock:
-                before = self.modelscope, self.modelscope_user, self.relay_method
-                if op == "modelscope":
-                    self.modelscope, self.modelscope_user = token, user
-                    result = dict(modelscope=bool(token), modelscope_user=user)
-                else:
-                    self.relay_method = req["method"]
-                    result = dict(relay_method=self.relay_method)
+                before, self.relay_method = self.relay_method, req["method"]
                 try:
                     self.save()
                 except Exception:
-                    self.modelscope, self.modelscope_user, self.relay_method = before
+                    self.relay_method = before
                     raise CloudError("保存中转设置失败") from None
-                return result
+                return dict(relay_method=self.relay_method)
         if op in ("oss", "hf"):
             with self._lock:
                 if op == "hf":
@@ -1061,7 +1045,7 @@ class Session:
                 raise CloudError("测速需要正在运行的实例")
             self.links.acquire(info)
             return cf.Files(self, self.active, "", "", connect=data_connection,
-                            connections=req.get("connections", 12)).relay_test()
+                            connections=req.get("connections", cf.LANES)).relay_test()
         if op == "release":
             self.close_monitor(iid)
             if info["status"] != "running":
@@ -1209,7 +1193,7 @@ class Session:
         if not root or not root.startswith("/") or ".." in root.split("/"):
             raise CloudError("请先在云端高级选项指定应用目录")
         files = cf.Files(self, c, root, kind, meta["paths"], connect=data_connection,
-                         connections=req.get("connections", 12))
+                         connections=req.get("connections", cf.LANES))
         if op == "sync_outputs":
             dest = self.home / "outputs" / iid
             if task.op == "watch":

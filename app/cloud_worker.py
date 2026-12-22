@@ -1250,7 +1250,7 @@ def run(req):
             if folder.is_symlink():
                 raise ValueError("无效测速目录")
             for path in folder.iterdir():
-                if not re.fullmatch(r"(?:direct|modelscope|hf|oss)(?:\.[0-9a-f]{32}\.part)?|\.wwy-[0-9a-f]{64}\.part", path.name):
+                if not re.fullmatch(r"(?:direct|hf|oss)(?:\.[0-9a-f]{32}\.part)?|\.wwy-[0-9a-f]{64}\.part", path.name):
                     raise ValueError("测速目录存在未知文件")
                 path.unlink()
             folder.rmdir()

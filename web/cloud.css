@@ -181,10 +181,6 @@ body.x-mode #page-settings :is(.chk-row:has(#s-listen),.chk-row:has(#s-autolaunc
 body.x-cfg #x-flags,body:not(.x-cfg) .x-cfg-note,body.x-trainer .x-cfg-note{display:none!important}
 body.x-mode #page-settings #x-options{margin-bottom:12px}
 
-/* 魔搭中转 */
-#x-ms-box{border:1px solid var(--border);padding:8px 10px;margin:8px 0;background:transparent}
-#x-ms-box .x-row{gap:6px;align-items:center;flex-wrap:wrap}
-#x-ms-state.ok{color:var(--ok,#3fb950)}
 #x-relay-result{flex:1;min-width:200px}
 
 /* 本地 ⇄ 仙宫云 过场（js/cloud.js 的 switchMode）：只盖主区，侧栏照常切换 */

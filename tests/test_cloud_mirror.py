@@ -91,7 +91,7 @@ class Mirror(unittest.TestCase):
         self.patch(m, "_local_roots", return_value=[])
         self.patch(ct, "remote", side_effect=self.remote)
         self.session = SimpleNamespace(home=tmp/"pc", owner=mock.Mock(cfg={}), report=mock.Mock(),
-                                       transfer_settings=lambda: dict(relay_method="auto", modelscope=""),
+                                       transfer_settings=lambda: dict(relay_method="auto"),
                                        check=lambda: None, background_task=mock.Mock(), _context=mock.Mock())
         self.session.links = SimpleNamespace(pool=lambda *_: pool)
         self.session._context.get.return_value.iid = "abc"

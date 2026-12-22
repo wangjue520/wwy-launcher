@@ -2,6 +2,7 @@
 import hashlib
 import os
 from pathlib import Path
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 import threading
@@ -11,7 +12,7 @@ import tempfile
 import shutil
 import uuid
 import zipfile
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from urllib.parse import quote
 import cloud_folders
 import cloud_mirror
@@ -19,20 +20,21 @@ import cloud_relay as cr
 
 from cloud_transport import ChannelFailure, CloudError, TransferBusy, relay, oss_relay, remote, tracked
 
-RELAY_FLOOR = 256 << 10      # 再小的文件直传更快：中转光来回请求就要几秒
-BLOCK = 8 << 20              # 直传分块：大文件 8 MiB 一块
-MIN_BLOCK = 256 << 10        # 小文件按连接数切小块，最小 256 KiB（太碎了来回请求反而慢）
+LANES = 48                   # 直传开多少条连接。每条被限在 64 KB/s 左右（日本 → 仙宫云实测），总速度跟着条数涨：12 条 0.7、48 条 3 MB/s
+DIALS = 8                    # 同时最多几条在握手：SSH 服务默认同时超过 10 条没登录完就开始拒绝
+BLOCK = 1 << 20              # 直传分块最大 1 MiB：谁先传完谁领下一块，收尾不用干等最慢的那条
+MIN_BLOCK = 256 << 10        # 小文件切小块，最小 256 KiB（太碎了来回请求反而慢）
+MAX_BLOCKS = 8192            # 几十 GB 的文件别切出太长的清单
 BUNDLE_FILE_MAX = 32 << 20   # 一次选了多个文件时，这么大以下的打成一个包传（不压缩），云端再拆开
 BUNDLE_MAX = 1 << 30         # 一个包最多这么大，超过就分成几个包
 BUNDLE_ROLES = ("input",)    # 只打包输入图 / 训练集（图片 + 标注 txt）；模型照旧一个一行，方便单独重试
 
 
 def block_for(size, connections):
-    """直传的块大小：块数至少等于连接数，小文件也能多路一起传（以前固定 8 MiB，2 MB 的图只有 1 路）"""
-    if size >= BLOCK * connections:
-        return BLOCK
-    per = -(-max(1, size) // max(1, connections))
-    return max(MIN_BLOCK, -(-per // (64 << 10)) * (64 << 10))
+    """直传的块大小：每条连接大约分到 4 块，在 256 KiB～1 MiB 之间；特别大的文件再放大"""
+    per = max(-(-size // (max(1, connections) * 4)), MIN_BLOCK)
+    per = max(min(per, BLOCK), -(-size // MAX_BLOCKS))
+    return -(-per // (64 << 10)) * (64 << 10)
 
 
 def sync_lanes(size, sizes, width):
@@ -186,9 +188,9 @@ def bridge(client, app_dir, root, kind, plugins=None):
 
 
 class Files:
-    def __init__(self, session, client, root, kind, paths=None, *, connect=None, connections=12):
+    def __init__(self, session, client, root, kind, paths=None, *, connect=None, connections=LANES):
         self.connect = connect
-        self.connections = max(1, min(16, int(connections)))
+        self.connections = max(1, min(LANES, int(connections)))
         self.paths = paths or {}
         self.session, self.client, self.root, self.kind = session, client, root, kind
         self.report = session.report
@@ -360,25 +362,20 @@ class Files:
                         self.session.check()
             except (KeyError, OSError, ValueError):
                 self.report("读取模型目录失败，继续传输")
-        if method == "auto":
-            if (self.settings["modelscope"] and size > RELAY_FLOOR
-                    and cr.usable(self.settings["modelscope"], self.settings["modelscope_user"])):
-                method = "modelscope"
-            elif role == "LoRA" and size >= 10 << 20:
-                if self.settings["oss"]:
-                    method = "oss"
-                elif self.settings["hf"] and path.suffix.lower() == ".safetensors":
-                    method = "hf"
-        if method in ("modelscope", "oss", "hf") and (method != "modelscope" or size > RELAY_FLOOR):
+        if method == "auto" and role == "LoRA" and size >= 10 << 20:
+            if self.settings["oss"]:
+                method = "oss"
+            elif self.settings["hf"] and path.suffix.lower() == ".safetensors":
+                method = "hf"
+        if method in ("oss", "hf"):
             try:
                 self._relay(path, target, method)
                 return
             except cr.CleanupError:
                 raise
-            except Exception as exc:
+            except Exception:
                 self.session.check()
-                why = str(exc) if str(exc) == cr.NO_TICKET else ""
-                self.report(cr.LABELS[method] + "不可用，改用多连接直传" + ("（" + why + "）" if why else ""))
+                self.report(cr.LABELS[method] + "不可用，改用多连接直传")
         self.session.check()
         self._direct(path, target, chunks, block)
 
@@ -407,9 +404,7 @@ class Files:
         if not self.settings[method]:
             raise CloudError("请先连接" + label)
         try:
-            if method == "modelscope":
-                cr.modelscope(path, self.settings["modelscope"], self.settings["modelscope_user"], finish, self.report)
-            elif method == "oss":
+            if method == "oss":
                 oss_relay(path, self.settings["oss"], finish, self.report)
             elif method == "hf":
                 relay(path, self.settings["hf"], finish, self.report)
@@ -431,77 +426,130 @@ class Files:
             return
         missing = check["missing"]
         count = min(self.connections, len(missing))
-        lock = threading.Lock()
         initial = size - sum(min(block, size - idx*block) for idx in missing)
-        positions = {}
+        todo, busy, sent, alive, broken = deque(missing), 0, 0, count, False
+        turn = threading.Condition()
+        dialing = threading.BoundedSemaphore(DIALS)
         task = self.session._context.get() if hasattr(self.session, "_context") else None
         attempted = threading.Event()
         label = f"多连接直传（{count} 路）"
 
-        def progress(i, n):
-            with lock:
-                positions[i] = n
-                done = initial + sum(positions.values())
-                rate = (done-initial) / max(.001, time.monotonic()-start) / (1 << 20)
-                self.report(f"{label} · 上传 {done/size:.1%} · {rate:.2f} MB/s")
+        def take():
+            """领一块；都领完了但还有别的连接在传就等着，它断了好接手。全部传完返回 None。"""
+            nonlocal busy
+            with turn:
+                while not todo and busy and not broken:
+                    turn.wait(.5)
+                    self.session.check()
+                if broken or not todo:
+                    return None
+                busy += 1
+                return todo.popleft()
 
-        def write_parts(indices):
+        def finished(n):
+            # 一块确认写完才算进度：刚交给系统缓冲区的不算，不然一开始就跳到一半
+            nonlocal busy, sent
+            with turn:
+                busy -= 1
+                sent += n
+                rate = sent / max(.001, time.monotonic()-start) / (1 << 20)
+                self.report(f"{label} · 上传 {(initial+sent)/size:.1%} · {rate:.2f} MB/s")
+                turn.notify_all()
+
+        def give_back(i):
+            nonlocal busy
+            with turn:
+                busy -= 1
+                todo.appendleft(i)
+                turn.notify_all()
+
+        def left():
+            with turn:
+                return not broken and bool(todo or busy)
+
+        def write_parts():
             # One independent TCP transport per worker, recycled across its
             # blocks. Closing each file drains outstanding pipelined writes.
-            client = None
-            try:
-                with path.open("rb") as f:
-                    for i in indices:
-                        f.seek(i*block)
-                        data = f.read(block)
-                        if hashlib.sha256(data).hexdigest() != chunks[i]:
-                            raise CloudError("本机文件在上传过程中发生变化")
-                        for attempt in range(3):
-                            self.session.check()
-                            try:
-                                if client is None:
-                                    client = self.connect()
-                                    self.session.track_worker(client, True)
-                                with client.open_sftp() as s:
-                                    s.get_channel().settimeout(90)
-                                    with s.open(part, "r+b") as out:
-                                        out.set_pipelined(True)
-                                        out.seek(i*block)
-                                        for offset in range(0, len(data), 256 << 10):
-                                            self.session.check()
-                                            piece = data[offset:offset+(256 << 10)]
-                                            if not attempted.is_set():
-                                                attempted.set()
-                                                if task is not None:
-                                                    task.upload_attempted = True
-                                            out.write(piece)
-                                            progress(i, offset + len(piece))
-                                break
-                            except CloudError:
-                                raise
-                            except Exception:
-                                if client is not None:
-                                    self.session.track_worker(client, False)
-                                    with suppress(Exception):
-                                        client.close()
-                                    client = None
-                                self.session.check()
-                                if attempt == 2:
-                                    raise TransferBusy("多连接直传 · 线路忙") from None
-                                progress(i, 0)
-                                self.report(f"{label} · 重新连接并重试第 {i+1} 块")
-                                time.sleep(.3 * (attempt+1))
-            finally:
+            nonlocal alive, broken
+            client = sftp = None
+            opened = ExitStack()
+
+            def hang_up():
+                nonlocal client, sftp
                 if client is not None:
                     self.session.track_worker(client, False)
                     with suppress(Exception):
+                        opened.close()
+                    with suppress(Exception):
                         client.close()
+                client = sftp = None
+
+            def send(i, data):
+                with sftp.open(part, "r+b") as out:
+                    out.set_pipelined(True)
+                    out.seek(i*block)
+                    for offset in range(0, len(data), 256 << 10):
+                        self.session.check()
+                        if not attempted.is_set():
+                            attempted.set()
+                            if task is not None:
+                                task.upload_attempted = True
+                        out.write(data[offset:offset+(256 << 10)])
+
+            try:
+                with path.open("rb") as f:
+                    failures = 0
+                    while left():
+                        i = None
+                        try:
+                            # 先连上再领块：连不上的线手里不会攥着一块
+                            if client is None:
+                                with dialing:
+                                    self.session.check()
+                                    if not left():
+                                        break
+                                    client = self.connect()
+                                self.session.track_worker(client, True)
+                                sftp = opened.enter_context(client.open_sftp())
+                                sftp.get_channel().settimeout(90)
+                            i = take()
+                            if i is None:
+                                break
+                            f.seek(i*block)
+                            data = f.read(block)
+                            if hashlib.sha256(data).hexdigest() != chunks[i]:
+                                raise CloudError("本机文件在上传过程中发生变化")
+                            send(i, data)
+                            finished(len(data))
+                            failures = 0
+                        except CloudError:
+                            raise
+                        except Exception:
+                            hang_up()
+                            if i is not None:
+                                give_back(i)
+                            self.session.check()
+                            failures += 1
+                            if failures == 3:
+                                with turn:
+                                    if alive > 1:       # 还有别的连接，让它们传
+                                        alive -= 1
+                                        return
+                                raise TransferBusy("多连接直传 · 线路忙") from None
+                            time.sleep(.3 * failures)
+            except BaseException:
+                with turn:
+                    broken = True       # 已经确定失败了，别的连接不用再往下传
+                    turn.notify_all()
+                raise
+            finally:
+                hang_up()
 
         if count:
             self.report(label + " · 正在建立独立 SSH 连接")
             try:
                 with ThreadPoolExecutor(max_workers=count) as pool:
-                    jobs = [pool.submit(copy_context().run, write_parts, missing[i::count]) for i in range(count)]
+                    jobs = [pool.submit(copy_context().run, write_parts) for _ in range(count)]
                     for job in jobs:
                         job.result()
             except TransferBusy:
@@ -519,15 +567,14 @@ class Files:
     def relay_test(self):
         self.settings = self.session.transfer_settings()
         results, failed = [], []
-        # Smaller blocks let a 16 MiB sample exercise all 12 (up to 16) TCP
-        # connections. Normal transfers always use 8 MiB blocks.
-        block = 1 << 20
+        # Smaller blocks let a 16 MiB sample exercise every TCP connection.
+        block = MIN_BLOCK
         with tempfile.TemporaryDirectory(prefix="wwy-speed-") as tmp:
             path = Path(tmp) / "sample.safetensors"
             h = hashlib.sha256()
             chunks = []
             with path.open("wb") as out:
-                for _ in range(16):
+                for _ in range((16 << 20) // block):
                     data = os.urandom(block)
                     out.write(data)
                     h.update(data)
@@ -536,7 +583,7 @@ class Files:
             folder = "/tmp/wwy-speed-" + key
             try:
                 self.call("speed_start", key=key)
-                for method in ("direct", "modelscope", "oss", "hf"):
+                for method in ("direct", "oss", "hf"):
                     if method != "direct" and not self.settings[method]:
                         continue
                     self.session.check()
