@@ -2,10 +2,13 @@
 """
 输出管理器：扫输出目录、缩略图、详情、对比、收藏。
 """
+import hashlib
+import json
 import os
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 from datetime import datetime
 
@@ -15,6 +18,7 @@ import meta_engine as me
 import model_library as ml
 import model_favorites
 import output_index as oi
+import output_sources as osrc
 import diagnose as dg
 
 from launcher_api import library as api_library
@@ -54,17 +58,38 @@ def _output_sources(self):
     return out
 
 
+def _sources(self):
+    """左侧列表的本机记录：云端实例的名字 / 类型、从列表里移除的来源"""
+    with _SCAN_LOCK:
+        if getattr(self, "_out_sources", None) is None:
+            self._out_sources = osrc.Sources(os.path.join(APP_DIR, "launcher_data", "output_sources.json"))
+        return self._out_sources
+
+
 def _cloud_instances(self):
+    """{来源 id: (显示名, 是否运行中)}，顺手把名字和类型记到本机，实例销毁后还认得出来"""
     session = getattr(self, "_xgc", None)
     if not session:
         return {}
+    out, seen = {}, {}
     with session._lock:
-        return {"xgc:"+iid: ("仙宫云 · " + (session.labels.get(iid) or item.get("alias") or item.get("name") or iid[-5:]),
-                             item.get("status") == "running") for iid,item in session.known.items()}
+        for iid, item in session.known.items():
+            name = session.labels.get(iid) or item.get("alias") or item.get("name") or ""
+            kind = (item.get("profile") or {}).get("kind") or item.get("hint") or ""
+            out["xgc:"+iid] = ("仙宫云 · " + (name or iid[-5:]), item.get("status") == "running")
+            seen["xgc:"+iid] = {"name": name, "kind": kind}
+    _sources(self).remember(seen)
+    return out
 
 
-def _cloud_info(iid, known):
-    return known.get(iid, ("仙宫云 · " + iid[4:][-5:], False))
+def _cloud_complete(self):
+    """登录着，并且读到了完整的实例列表：只有这时才能说「这台不在了」"""
+    session = getattr(self, "_xgc", None)
+    return bool(session and getattr(session, "known_complete", False))
+
+
+def _cloud_info(self, iid, known):
+    return known.get(iid) or ("仙宫云 · " + (_sources(self).known(iid).get("name") or iid[4:][-5:]), False)
 
 
 def _api_outputs_info(self):
@@ -75,16 +100,251 @@ def _api_outputs_info(self):
              for iid, n, _c in api_library._all_instance_cfgs(self)]
     sources = _output_sources(self)
     known = _cloud_instances(self)
-    clouds = []
+    src, models = _sources(self), idx.model_sources()
+    hidden = src.hidden()
+    clouds, complete = [], _cloud_complete(self)
     for iid in dict.fromkeys([i for i, _ in sources if str(i).startswith("xgc:")] + list(known)):
-        name, running = _cloud_info(iid, known)
-        clouds.append(dict(id=iid, name=name, running=running, cloud=True, count=counts.get(iid, 0)))
+        if iid not in known and not counts.get(iid):
+            continue        # 实例已经不在了，也没有同步下来的文件：没什么可看的
+        name, running = _cloud_info(self, iid, known)
+        kind = src.known(iid).get("kind") or ("trainer" if iid in models else "")
+        clouds.append(dict(id=iid, name=name, running=running, cloud=True, count=counts.get(iid, 0),
+                           trainer=kind == "trainer", gone=complete and iid not in known))
+    for row in insts + clouds:
+        # 云端实例又开机了就让它回到列表里，不然新出的图找不到来源
+        row["hidden"] = str(row["id"]) in hidden and not (row["cloud"] and row["running"])
     return {"ok": True, "base": self._out_base, "token": self._out_token, "count": idx.count(),
             "scanning": idx.scanning, "instances": insts + clouds, "multi": bool(clouds) or cm.multi_enabled(self.cfg),
             "collections": idx.collections(), "fts": idx.fts,
             "char_dict": len(idx.chars.names),
             "running": api_library._any_instance_running(self),
             "dirs": [d for _iid, ds in sources for d in ds]}
+
+
+def _api_outputs_source_remove(self, iid, trash=False):
+    """
+    把一个来源从左侧列表里移除，不影响实例本身。
+    trash（只对仙宫云来源）：同时把它同步到本机的文件放进回收站，云端原件不动。
+    """
+    iid = str(iid or "")
+    cloud = iid.startswith("xgc:")
+    if not iid:
+        return {"ok": False, "error": "没有选择来源"}
+    if cloud and _cloud_instances(self).get(iid, ("", False))[1]:
+        return {"ok": False, "error": "这台实例正在运行，关机后再移除"}
+    try:
+        _sources(self).hide(iid)        # 先存好再删文件：存不上就什么都不动
+    except OSError as e:
+        return {"ok": False, "error": f"没能保存：{e}"}
+    return {"ok": True, **(_trash_synced(self, iid) if trash and cloud else {"deleted": 0, "failed": [], "kept": 0})}
+
+
+def _synced_marks(folder):
+    """自动同步留下的记录：{规范化路径: (大小, 时间)}"""
+    out = {}
+    try:
+        with os.scandir(os.path.join(folder, ".synced")) as it:
+            for e in it:
+                if e.name.endswith(".json"):
+                    try:
+                        with open(e.path, encoding="utf-8") as f:
+                            d = json.load(f)
+                        out[os.path.normcase(d["path"])] = (int(d["size"]), float(d["mtime"]))
+                    except (OSError, ValueError, KeyError, TypeError):
+                        pass        # 旧版本的记录里没写这些
+    except OSError:
+        pass
+    return out
+
+
+def _trash_synced(self, iid):
+    """
+    把一台云端实例同步到本机的文件放进回收站。
+    同步文件夹可以选成本机 WebUI 的输出目录：那里的文件要和同步记录对得上（大小、时间都没变）才动，
+    同名但后来换成了本机自己出的图就留着。
+    """
+    idx = _outidx(self)
+    home = os.path.join(APP_DIR, "launcher_data", "cloud", "outputs", iid[4:])
+    marks, res = None, {"deleted": 0, "failed": [], "kept": 0}
+    for r in idx.rows({"iid": iid}):
+        path = r["path"]
+        now = idx.detail(r["id"])
+        if not now or now["path"] != path or now["iid"] != iid:
+            continue            # 这期间被重新认领到别处了
+        if not dg._under(path, home):
+            marks = _synced_marks(home) if marks is None else marks
+            try:
+                st = os.stat(path)
+            except OSError:
+                idx.remove(r["id"])
+                continue
+            size, mtime = marks.get(os.path.normcase(path), (None, 0))
+            if size != st.st_size or abs(mtime - st.st_mtime) > 2:
+                res["kept"] += 1
+                continue
+        if os.path.exists(path) and not ml.send_to_trash(path):
+            res["failed"].append(r["name"])
+            continue
+        idx.remove(r["id"])
+        res["deleted"] += 1
+    return res
+
+
+def _api_outputs_source_remove_gone(self):
+    """一次移除所有已经不在账号里的云端实例（只从列表里去掉，文件留着）"""
+    known = _cloud_instances(self)
+    if not _cloud_complete(self):
+        return {"ok": False, "error": "还没有读到仙宫云的实例列表，登录后再试"}
+    gone = [i for i in _outidx(self).instance_counts() if str(i).startswith("xgc:") and i not in known]
+    try:
+        for iid in gone:
+            _sources(self).hide(iid)
+    except OSError as e:
+        return {"ok": False, "error": f"没能保存：{e}"}
+    return {"ok": True, "count": len(gone)}
+
+
+def _api_outputs_source_restore(self):
+    try:
+        _sources(self).restore_all()
+    except OSError as e:
+        return {"ok": False, "error": f"没能保存：{e}"}
+    return {"ok": True}
+
+
+# ---------------------------------------------------------- 训练器的输出 ----
+_LIB_LOCK = threading.Lock()        # 一次只放一个进模型库，连点两张卡不会抢同一个文件名
+_PRINTS = {}                        # {(路径, 大小, 时间): 指纹}
+
+
+def _fingerprint(path, size, mtime):
+    """取文件中间和末尾两小段算指纹：同名同大小、但是重新练过的 LoRA 权重不一样，这里能分出来"""
+    key = (path, size, mtime)
+    if key not in _PRINTS:
+        h = hashlib.sha1(str(size).encode())
+        try:
+            with open(path, "rb") as f:
+                for off in (size // 3, size // 2, max(0, size - 65536)):
+                    f.seek(off)
+                    h.update(f.read(65536))
+        except OSError:
+            return ""
+        if len(_PRINTS) > 20000:
+            _PRINTS.clear()
+        _PRINTS[key] = h.hexdigest()
+    return _PRINTS[key]
+
+
+def _library_files(root):
+    """LoRA 目录（含子文件夹）里有哪些模型：{大小: [(路径, 时间)]}"""
+    out = {}
+    for dirpath, dirs, files in os.walk(root or ""):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for fn in files:
+            if fn.lower().endswith(".safetensors"):
+                p = os.path.join(dirpath, fn)
+                try:
+                    st = os.stat(p)
+                except OSError:
+                    continue
+                out.setdefault(st.st_size, []).append((p, st.st_mtime))
+    return out
+
+
+def _in_library(path, size, mtime, have):
+    """模型库里有没有内容一样的：只看名字开头相同的（撞名时会存成 名字_1），返回它的路径"""
+    stem = os.path.splitext(os.path.basename(path))[0].lower()
+    for p, mt in have.get(size, ()):
+        if os.path.basename(p).lower().startswith(stem) and _fingerprint(p, size, mt) == _fingerprint(path, size, mtime) != "":
+            return p
+    return ""
+
+
+def _lost_library(self):
+    """开着共享模型库，但设置的文件夹已经不在了 → 返回那个路径"""
+    path = (self.cfg.get("model_library_path") or "").strip()
+    return path if self.cfg.get("model_library_enabled") and path and not os.path.isdir(path) else ""
+
+
+def _lora_target(self):
+    """LoRA 放到哪 → (文件夹, 显示用的名字)：开了共享模型库放库里，否则放当前实例的 LoRA 目录"""
+    if _lost_library(self):         # 库文件夹被删 / 移走了：别悄悄放进别的实例，返回空，入库时在原位置重建
+        return "", "共享模型库"
+    root = api_library._lora_root(self)
+    label = "共享模型库" if api_library._library_path(self) else ((cm.active_instance(self.cfg) or {}).get("name") or "当前实例")
+    return root, label
+
+
+def _api_outputs_runs(self, filters):
+    """训练器来源的视图：一次训练一组，每一轮的 LoRA 配上这一轮的测试图"""
+    idx, f = _outidx(self), filters or {}
+    rows = idx.rows(f)
+    whole = idx.rows({"iid": f["iid"]}) if f.get("iid") else rows
+    path = {r["id"]: r["path"] for r in whole}
+    runs = osrc.only_shown(osrc.group_runs(whole), {r["id"] for r in rows})
+    root, label = _lora_target(self)
+    have = _library_files(root) if any(r["loras"] for r in runs) else {}
+    for run in runs:
+        run["time_text"] = datetime.fromtimestamp(run["mtime"]).strftime("%Y-%m-%d %H:%M")
+        for lo in run["loras"]:
+            lo["size_text"] = _fmt_size(lo["size"])
+            lo["in_library"] = bool(_in_library(path[lo["id"]], lo["size"], lo["mtime"], have))
+    return {"ok": True, "runs": runs, "target": label, "target_path": root or _lost_library(self)}
+
+
+LIB_DIR = "WWY模型库"
+_KIND_NAMES = {"full": "大模型", "dit": "扩散模型", "te": "文本编码器", "vae": "VAE"}
+
+
+def _api_outputs_to_library(self, oid):
+    """把一个练好的 LoRA 复制到模型库；有这一轮的测试图就一起放一张当预览图"""
+    idx = _outidx(self)
+    d = idx.detail(int(oid))
+    if not d or d["kind"] != "model" or not os.path.isfile(d["path"]):
+        return {"ok": False, "error": "LoRA 文件已不存在"}
+    src = d["path"]
+    kind = ml.detect_kind(src)
+    if kind is None:
+        return {"ok": False, "error": "这个文件读不出来，可能没下载完整"}
+    if kind in _KIND_NAMES:
+        return {"ok": False, "error": f"这个文件是{_KIND_NAMES[kind]}，不是 LoRA"}
+    root, label = _lora_target(self)
+    made = ""
+    if not root:                # 一个实例、一个模型库都没有，或者库文件夹没了：建一个，不让用户先去别的页面设置
+        made = (self.cfg.get("model_library_path") or "").strip() or os.path.join(os.path.dirname(APP_DIR), LIB_DIR)
+        r = api_library._api_library_set(self, made, True)
+        if not r["ok"]:
+            return r
+        root, label = _lora_target(self)
+    with _LIB_LOCK:
+        st = os.stat(src)
+        if _in_library(src, st.st_size, st.st_mtime, _library_files(root)):
+            return {"ok": True, "existed": True, "text": f"{label}里已经有这个 LoRA 了"}
+        tmp = ""
+        try:
+            os.makedirs(root, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(prefix=".wwy-", suffix=".tmp", dir=root)
+            os.close(fd)
+            shutil.copy2(src, tmp)
+            target = _copy_target(root, src, False)
+            os.rename(tmp, target)
+        except OSError as e:
+            if tmp and os.path.exists(tmp):
+                os.remove(tmp)
+            return {"ok": False, "error": f"复制失败：{e}"}
+    lora = next((lo for run in osrc.group_runs(idx.rows({"iid": d["iid"]})) for lo in run["loras"]
+                 if lo["id"] == d["id"]), None)
+    pics = [p for p in idx.paths_of(lora["images"]) if p.lower().endswith(".png")] if lora else []
+    if pics:
+        preview = os.path.splitext(target)[0] + ".preview.png"
+        if not os.path.exists(preview):
+            try:
+                shutil.copy2(pics[0], preview)
+            except OSError:
+                pass        # 预览图没放上不影响 LoRA 使用
+    if made:
+        return {"ok": True, "path": target, "text": f"已新建模型库并放进去：{target}"}
+    return {"ok": True, "path": target, "text": f"已放进{label}：{os.path.basename(target)}"}
 
 
 def _api_outputs_scan(self):
@@ -130,7 +390,7 @@ def _api_outputs_detail(self, oid):
     names = {iid: n for iid, n, _c in api_library._all_instance_cfgs(self)}
     d["instance_name"] = names.get(d["iid"], "")
     if str(d["iid"]).startswith("xgc:"):
-        d["instance_name"] = _cloud_info(d["iid"], _cloud_instances(self))[0]
+        d["instance_name"] = _cloud_info(self, d["iid"], _cloud_instances(self))[0]
     d["size_text"] = _fmt_size(d["size"] or 0)
     d["time_text"] = datetime.fromtimestamp(d["mtime"] or 0).strftime("%Y-%m-%d %H:%M:%S")
     d["exists"] = bool(d["path"] and os.path.isfile(d["path"]))
@@ -348,6 +608,11 @@ def _api_outputs_collection_export(self, cid, dest):
 # 挂到 LauncherApi 上的方法：前端的 window.pywebview.api.<名字> → 这里的函数（launcher_api/__init__.py 统一挂）
 API = {
     "outputs_info": _api_outputs_info,
+    "outputs_source_remove": _api_outputs_source_remove,
+    "outputs_source_remove_gone": _api_outputs_source_remove_gone,
+    "outputs_source_restore": _api_outputs_source_restore,
+    "outputs_runs": _api_outputs_runs,
+    "outputs_to_library": _api_outputs_to_library,
     "outputs_scan": _api_outputs_scan,
     "outputs_query": _api_outputs_query,
     "outputs_facets": _api_outputs_facets,

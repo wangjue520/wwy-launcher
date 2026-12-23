@@ -1190,6 +1190,7 @@
                 <button class="chip on" data-kind="">全部</button>
                 <button class="chip" data-kind="image">图片</button>
                 <button class="chip" data-kind="video">视频</button>
+                <button class="chip" data-kind="model" hidden>LoRA</button>
                 <button class="chip" data-kind="other">其他</button>
               </div>
             </div>
@@ -1201,20 +1202,20 @@
               <div class="of-title">收藏夹<button class="btn btn-xs" id="of-col-new">新建</button></div>
               <div class="col-list" id="of-cols"></div>
             </div>
-            <div class="of-group">
+            <div class="of-group of-meta">
               <div class="of-title">角色</div>
               <input type="text" class="of-mini" id="of-char-q" placeholder="筛选角色名">
               <div class="facet-list" id="of-chars"></div>
             </div>
-            <div class="of-group">
+            <div class="of-group of-meta">
               <div class="of-title">LoRA</div>
               <select id="of-lora"><option value="">全部 LoRA</option></select>
             </div>
-            <div class="of-group">
+            <div class="of-group of-meta">
               <div class="of-title">模型</div>
               <select id="of-model"><option value="">全部模型</option></select>
             </div>
-            <div class="of-group">
+            <div class="of-group of-meta">
               <div class="of-title">tag<span class="of-note">回车添加，可多个</span></div>
               <input type="text" class="of-mini" id="of-tag-in" list="of-tag-dl" placeholder="例：red_hair">
               <datalist id="of-tag-dl"></datalist>
@@ -1255,6 +1256,7 @@
           <div class="od-actions">
             <button class="btn btn-xs" id="od-prev">‹ 上一张</button>
             <button class="btn btn-xs" id="od-next">下一张 ›</button>
+            <button class="btn btn-xs btn-accent" id="od-lib" hidden title="复制到共享模型库的 LoRA 文件夹；没开共享模型库就放进当前实例">放进模型库</button>
             <button class="btn btn-xs" id="od-open">打开</button>
             <button class="btn btn-xs" id="od-reveal" data-local-only>定位</button>
             <button class="btn btn-xs" id="od-copy" data-local-only title="复制图片（Ctrl+C）：在文件夹、QQ / 微信、PS 里直接粘贴；也可以直接把图片拖出去">复制图片</button>

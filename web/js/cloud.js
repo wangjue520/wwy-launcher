@@ -6,6 +6,7 @@
   const states={running:"运行中",shutdown:"已关机",stopped:"已关机",booting:"开机中",deploying:"部署中",shutting_down:"关机中",shutdown_backing_up:"正在备份数据",freeze:"已冻结"};
   const presets=[
     ["","其他作者 · 粘贴链接或 ID"],
+    ["adf6f508-73f4-452e-8457-38af32788b2e","WWY ComfyUI"],
     ["9463d4ca-2f86-45cf-b0a3-a81ba6f3b27c","凤希 AI · ComfyUI 创作体系"],
     ["b4be23a3-0ce2-41ce-b06e-e9211ca1b31d","基森 · ComfyUI TouchDesigner"],
     ["de2afed6-3a25-4fcd-87f8-11f537a322d2","Pix 工作室 · 短剧、电商与数字人"]
@@ -248,7 +249,7 @@
           <span>镜像</span><span title="${esc(i.image_id)}">${esc(img)}</span>
           ${old?"":`<span>根目录</span><span>${esc(p.root||"自动检测")}</span>
           <span>端口</span><span>${esc(p.port||"自动检测")}</span>
-          <span>同步到</span><span class="x-sync-path" title="${esc(i.sync_folder||i.sync_default||"")}">${esc(i.sync_folder||"默认文件夹")}</span>`}
+          <span>同步到</span><span class="x-sync-path" title="${esc(i.sync_folder||i.sync_default||"")}">${esc(i.sync_folder||(k==="trainer"&&i.sync_default)||"默认文件夹")}</span>`}
         </div>
         <div class="action-row">${old?act("trainer","部署指定训练器…",true):off?act("open","启动",true):running?act("open","打开",true):""}
           ${running&&names[k]?act("restart","重启应用"):""}${running?act("release","停止"):""}${off&&i.retain&&!old?act("swap-gpu","换显卡"):""}${act("edit",old?"改名":"编辑实例")}
@@ -529,7 +530,7 @@
     el("open").className="btn btn-primary btn-lg";el("release").className="btn btn-lg";
     el("wait-place").append(el("boot-gpu-label"),el("wait-label"),oldCard.querySelector(".x-usage"));
     mount(page("instances"),`<div class="x-only x-area" id="x-workspace">
-      <div class="action-row" id="x-manager-actions"><button class="btn btn-primary" id="x-add">部署新的实例…</button><button class="btn" id="x-edit-instance">高级选项</button></div>
+      <div class="action-row" id="x-manager-actions"><button class="btn btn-primary" id="x-add">部署新的实例…</button><button class="btn" id="x-edit-instance">高级选项</button><button class="btn" id="x-bridge-zip" title="别的作者的 ComfyUI 镜像，目录和端口都不一样；装上这个插件启动器就能认出来">下载桥接插件…</button></div>
       <div class="hint" id="x-inventory-warning" hidden></div><div class="x-refresh-row"><div class="card-title">已有实例<span class="card-title-hint" id="x-counts"></span></div>
       <div id="x-refresh-controls" class="x-refresh-controls">
         <label class="chk-row"><input type="checkbox" id="x-auto-refresh" checked><i></i><span>每 30 秒自动刷新</span></label>
@@ -549,6 +550,10 @@
       </section>
     </div>`);
     on("bookmark",addBookmark);
+    on("bridge-zip",async()=>{
+      if(!await App.confirm("下载桥接插件","用别的作者的 ComfyUI 镜像时，模型、输出、端口的位置都不一样。装上这个插件，启动器就能自动认出来；仙宫云的 SSH 入口断掉时，也能改从网页地址连进去。\n\n1. 点实例的「Jupyter」，把压缩包放进 ComfyUI 的 custom_nodes 文件夹并解压\n2. 重启云端的 ComfyUI\n3. 回到启动器，点这台实例的「打开」\n\n会存到「下载」文件夹，里面有一份详细的使用方法。","下载并打开文件夹"))return;
+      call("bridge_zip");
+    });
     el("image-query").oninput=library;change("image-filter",library);
     on("from-library",()=>el("local-models").click());
     on("upload-more",()=>go("data"));
@@ -572,7 +577,7 @@
     el("tools").querySelector("#x-repo").parentElement.hidden=true;
     page("launcher").insertAdjacentHTML("afterbegin",`<div class="card x-area" data-local-only id="x-prefs"><div class="card-title">本地与仙宫云<span class="card-title-hint" id="x-relay-state"></span></div>
       <button class="btn" id="x-connect-prefs">连接仙宫云</button><div id="x-transfer-prefs" hidden>
-      <div class="form-grid"><label>文件中转方式</label><select id="x-method"><option value="auto">自动（推荐）· 已有就跳过 → 多路直传</option><option value="direct">只用多路直传（不需要账号）</option><option value="oss">阿里云 OSS · 自有私有桶</option><option value="hf">Hugging Face · 私有仓库（云端下载慢）</option></select></div>
+      <div class="form-grid"><label>文件中转方式</label><select id="x-method"><option value="auto">自动（推荐）· 已有就跳过 → 多路直传</option><option value="direct">只用多路直传（不需要账号）</option><option value="oss">阿里云 OSS · 自有私有桶</option><option value="hf">Hugging Face · 私有仓库（直传慢时用，要自己的令牌）</option></select></div>
       <div class="x-row"><button class="btn" id="x-relay-test">测一下上传速度</button><span class="hint" id="x-relay-result">需要当前实例开机；测完自动删除测试文件。</span></div>
       <div id="x-provider"></div><div class="hint">云端已有的同一文件直接跳过；启动器目录里认得的模型由云端直接下载。中转成功或失败都会清理临时文件。</div>
       <label class="chk-row"><input type="checkbox" id="x-ai-enabled"><i></i><span>当前实例的 WWY 插件使用本机 AI 接口</span></label>
@@ -751,7 +756,7 @@
     if(r.meta){
       const m=r.meta;
       el("stats").textContent=[m.root||"目录待指定",m.port?"端口 "+m.port:"未检测到服务",
-        m.free?"可用 "+App.fmtBytes(m.free):"",m.gpu||"",m.paths?.models?"模型 "+m.paths.models:"",m.paths?.output?"输出 "+m.paths.output:"",m.choices?.length>1?"候选目录 "+m.choices.join(" / "):""].filter(Boolean).join("  ·  ");
+        m.bridge?"桥接插件已连接":"",m.free?"可用 "+App.fmtBytes(m.free):"",m.gpu||"",m.paths?.models?"模型 "+m.paths.models:"",m.paths?.output?"输出 "+m.paths.output:"",m.choices?.length>1?"候选目录 "+m.choices.join(" / "):""].filter(Boolean).join("  ·  ");
     }
     if(r.plugins||r.log!==undefined){
       el("result").hidden=false;
@@ -1048,7 +1053,7 @@
         const meta=q.status==="failed"||q.status==="canceled"?(q.error||QSTATE[q.status]):q.status==="running"?[q.message,size,q.speed?App.fmtBytes(q.speed)+"/s":"",q.eta?"剩 "+fmtEta(q.eta):""].filter(Boolean).join(" · "):q.status==="done"?(q.warning||q.message||"完成"):size||"等待前面的传完";
         const act=(a,t)=>`<button class="btn btn-xs" data-qact="${a}" data-qid="${esc(q.id)}">${t}</button>`;
         const acts=q.status==="queued"?act("top","置顶")+act("up","上移")+act("cancel","取消"):q.status==="running"?act("cancel","停止"):["failed","canceled"].includes(q.status)?act("retry","重试"):"";
-        return `<div class="xq-item" data-state="${q.status}"><div class="xq-top"><span class="xq-kind">${QKIND[q.kind]||q.kind}</span><b title="${esc(q.name)}">${esc(q.name)}</b><span class="xq-num">${q.status==="running"?p+"%":QSTATE[q.status]||""}</span></div>
+        return `<div class="xq-item" data-state="${q.status}"><div class="xq-top"><span class="xq-kind">${q.kind==="upload"&&q.role==="input"?"图片":QKIND[q.kind]||q.kind}</span><b title="${esc(q.name)}">${esc(q.name)}</b><span class="xq-num">${q.status==="running"?p+"%":QSTATE[q.status]||""}</span></div>
           <div class="xq-bar"><i style="width:${q.status==="done"?100:p}%"></i></div><div class="xq-meta" title="${esc(meta)}">${esc(meta)}</div>${acts?'<div class="xq-acts">'+acts+"</div>":""}</div>`;
       }).join("")+"</div>").join("");
   }
@@ -1256,7 +1261,7 @@
     </details>
   </details>
   <details class="card" id="x-tools"><summary>插件与日志</summary>
-    <div class="hint">桥接插件用于从图片信息和输出管理发送工作流或参数。同步后需重启云端应用，已有任务请先保存。</div>
+    <div class="hint">桥接插件用于从图片信息和输出管理发送工作流或参数，也会把云端 ComfyUI 的真实目录告诉启动器。同步后需重启云端应用，已有任务请先保存。</div>
     <div class="x-row"><button id="x-bridge" class="btn">同步 WWY 桥接插件</button><button id="x-plugins" class="btn">查看插件</button><button class="btn" id="x-log">查看启动日志</button></div>
     <div class="x-row"><input class="x-flex" id="x-repo" type="text" placeholder="https://github.com/作者/仓库"><button class="btn" id="x-plugin">安装云端插件</button></div>
     <pre id="x-result" hidden></pre>

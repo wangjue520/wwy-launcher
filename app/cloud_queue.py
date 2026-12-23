@@ -19,7 +19,9 @@ INTERRUPTED = "启动器重启，传输中断，可重试"
 
 
 def public(row):
-    return {k: v for k, v in row.items() if not k.startswith("_")}
+    out = {k: v for k, v in row.items() if not k.startswith("_")}
+    role = (row.get("_args") or {}).get("role")
+    return dict(out, role=role) if role else out        # 界面上区分传的是模型还是图片 / 训练集
 
 
 def progress(row, message):

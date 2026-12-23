@@ -132,8 +132,8 @@ def argv(profile):
         return []
     cfg = effective(profile)
     port = int(profile.get("port") or PORTS[kind])
-    if not 1024 <= port <= 65535:
-        raise CloudError("端口需为 1024 到 65535")
+    if not 1 <= port <= 65535:
+        raise CloudError("端口需为 1 到 65535")
     extra = _extra(cfg["extra_args"])
     cfg.update(extra_args="", port=str(port), enable_listen=False, enable_share=False,
                autolaunch=False, auto_open_browser_on_ready=False, comfy_enable_manager=False)

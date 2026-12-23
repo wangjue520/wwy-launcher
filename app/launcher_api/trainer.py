@@ -6,6 +6,7 @@ import os
 import re
 import traceback
 
+import cloud_folders
 import config_manager as cm
 import lora_trainer as lt
 from process_manager import _non_ascii_or_space_issues
@@ -38,6 +39,16 @@ def _trainer_root(self):
         return root
     _trainer_scan(self)
     return lt.default_root(APP_DIR, self.cfg)
+
+
+def cloud_output_folder(self):
+    """云端训练器的 LoRA 和测试图默认同步到哪：本机装了训练器就是它的 output，没装是启动器同级目录"""
+    try:
+        root = _trainer_root(self)
+        root = root if lt.is_trainer(root) else ""
+    except (AttributeError, OSError, TypeError):
+        root = ""
+    return cloud_folders.trainer_folder(APP_DIR, root)
 
 
 def _trainer_scan(self):

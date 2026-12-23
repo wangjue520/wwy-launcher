@@ -109,11 +109,53 @@ class XGC:
 
 
 def connect(info, pins, save):
+    """先走平台的 SSH 入口；不通而且云端装了桥接插件，就改走 ComfyUI 的网页地址。"""
+    import cloud_ws
+    direct = bool(info.get("ssh_domain") and int(info.get("ssh_port") or 0))
+    if not info.get("password"):
+        raise CloudError("实例尚未提供 SSH 密码。请确认实例已启动，且启用了密码登录。")
+    first = None
+    if direct and not cloud_ws.preferred(info["id"]):
+        try:
+            return _login(info, pins, save)
+        except Exception as exc:
+            if not _down(exc):
+                raise
+            first = exc
+    sock = cloud_ws.dial(info)
+    if sock is not None:
+        try:
+            client = _login(info, pins, save, sock)
+            client._wwy_web = True             # 这条通道靠 ComfyUI 自己撑着，停它之前要另想办法
+            return client
+        except Exception as exc:
+            if not _down(exc):
+                raise
+            cloud_ws.forget(info["id"])
+            first = first or exc
+    if first is None and direct:                # 记着走网页通道，可它没了：再试试平台的入口
+        try:
+            return _login(info, pins, save)
+        except Exception as exc:
+            if not _down(exc):
+                raise
+            first = exc
+    raise Unreachable(("平台的 SSH 入口现在连不上" if direct else "这个镜像没有开放 SSH 入口")
+                      + "。ComfyUI 镜像可以装桥接插件改走网页通道（实例管理 → 下载桥接插件）"
+                      + ("，或者过几分钟再试" if direct else "")) from first
+
+
+def _down(exc):
+    """网络 / 入口的问题，值得换一条路；密码不对、指纹变了不算"""
     import paramiko
-    host = str(info.get("ssh_domain") or "")
-    port = int(info.get("ssh_port") or 0)
-    if not host or not port or not info.get("password"):
-        raise CloudError("实例尚未提供 SSH 地址或密码。请确认实例已启动，且启用了密码登录。")
+    return (not isinstance(exc, (CloudError, paramiko.AuthenticationException, paramiko.BadHostKeyException))
+            and isinstance(exc, (OSError, EOFError, paramiko.SSHException)))
+
+
+def _login(info, pins, save, sock=None):
+    import paramiko
+    host = str(info.get("ssh_domain") or info["id"])
+    port = int(info.get("ssh_port") or 22)
     key_id = info["id"]
 
     class Pin(paramiko.MissingHostKeyPolicy):
@@ -128,7 +170,7 @@ def connect(info, pins, save):
     try:
         client.connect(host, port=port, username=info.get("ssh_user") or "root",
                        password=info["password"], timeout=10, banner_timeout=14, auth_timeout=12,
-                       allow_agent=False, look_for_keys=False)
+                       allow_agent=False, look_for_keys=False, **({"sock": sock} if sock else {}))
         if key_id not in pins:
             pins[key_id] = policy.value
             save()
@@ -207,6 +249,10 @@ class Worker:
 
 class ChannelFailure(ConnectionError):
     """No request bytes have reached the worker."""
+
+
+class Unreachable(ChannelFailure):
+    """连不上实例，文字可以直接给用户看。"""
 
 
 _QUICK = "ready", "perf", "mirror_id"
@@ -656,7 +702,9 @@ def oss_relay(path, config, receive, report):
 
 def relay(path, token, receive, report):
     """One private, random model repo per transfer. Give Linux only a time-limited download URL."""
-    from huggingface_hub import HfApi
+    from huggingface_hub import HfApi, constants
+    # 不走 Xet：它的上传服务器离国内 / 日本都远，同一个 46 MB 文件实测 0.4 MB/s，走普通上传 2.7～4.3 MB/s
+    constants.HF_HUB_DISABLE_XET = True
     api = HfApi(endpoint="https://huggingface.co", token=token)
     repo = None
     try:

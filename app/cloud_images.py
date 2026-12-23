@@ -66,8 +66,8 @@ def options(req):
     if root and (not root.startswith("/") or ".." in root.split("/") or any(ord(c)<32 for c in root)):
         raise CloudError("请使用云端 Linux 绝对路径")
     port = int(req.get("port") or 0)
-    if port and not 1024 <= port <= 65535:
-        raise CloudError("端口需为 1024 到 65535")
+    if port and not 1 <= port <= 65535:        # 不少作者的镜像直接用 80
+        raise CloudError("端口需为 1 到 65535")
     if req["kind"] not in cc.PORTS:
         raise CloudError("应用类型无效")
     paths = {}

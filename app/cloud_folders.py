@@ -33,6 +33,77 @@ def default(home, iid):
     return Path(home)/"outputs"/iid
 
 
+TRAINER_DIR = "LoRA训练器输出"
+
+
+def trainer_folder(launcher_dir, trainer_root=""):
+    """
+    训练器实例没选过文件夹时同步到哪：本机装了训练器就放进它的 output，和本机练的放在一起；
+    没装就用启动器同级目录的「LoRA训练器输出」。这里只算位置，真正同步时才创建。
+    """
+    if trainer_root:
+        return Path(trainer_root)/"output"
+    return Path(launcher_dir).parent/TRAINER_DIR
+
+
+def target(home, iid, kind, trainer):
+    """同步到哪：用户选过的 > 训练器的默认文件夹（没有就建）> 启动器数据目录（返回空）"""
+    folder = chosen(home, iid)
+    if folder or kind != "trainer":
+        return folder
+    path = trainer()
+    try:
+        path.mkdir(exist_ok=True)
+        return str(path)
+    except OSError:
+        return ""       # 启动器放在没有写入权限的地方：还是放进数据目录，别耽误同步
+
+
+class Runs:
+    """
+    训练器的每次训练（output 下的一个文件夹）在本机放哪，记在 .synced/runs.json。
+    目标里已经有同名文件夹（本机练过同名的、另一台实例同名的）时另起一个名字，不和别人的混在一起；
+    以前已经同步了一部分的训练继续放在老地方，不拆成两半。
+    """
+
+    def __init__(self, records, old, base):
+        self.file = Path(records)/"runs.json"
+        self.old, self.base = Path(old), Path(base)
+        try:
+            data = json.loads(self.file.read_text(encoding="utf8"))
+        except (OSError, ValueError):
+            data = {}
+        self.map = {k: v for k, v in data.items() if isinstance(v, str)} if isinstance(data, dict) else {}
+
+    def _started(self, folder):
+        """这个文件夹里已经有这台实例同步下来的文件（runs.json 之前的版本留下的）"""
+        head = os.path.normcase(str(folder)) + os.sep
+        try:
+            lines = (self.file.parent/"paths.txt").read_text(encoding="utf8", errors="replace").splitlines()
+        except OSError:
+            return False
+        return any(os.path.normcase(line).startswith(head) for line in lines)
+
+    def place(self, run):
+        if run in self.map:
+            folder = Path(self.map[run])
+        elif (self.old/run).is_dir():
+            return self.old/run
+        else:
+            folder, k = self.base/run, 0
+            while folder.exists() and not (k == 0 and self._started(folder)):
+                k += 1
+                folder = self.base/f"{run}({k})"
+            self.map[run] = str(folder)
+            tmp = self.file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.map, ensure_ascii=False, indent=1), encoding="utf8")
+            os.replace(tmp, self.file)
+        if not folder.parent.is_dir():
+            raise CloudError("同步文件夹不存在，请重新选择 · " + str(folder.parent))
+        folder.mkdir(exist_ok=True)
+        return folder
+
+
 def choose(home, iid, folder):
     """Empty restores the default. Pictures already on disk are left alone."""
     home = Path(home)

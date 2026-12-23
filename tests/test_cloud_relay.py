@@ -67,6 +67,7 @@ class RelayTests(unittest.TestCase):
         self.s.file.write_bytes(ct.protect(json.dumps(old).encode()))
         with mock.patch.object(ct, "XGC", return_value=self.s.api):
             login = self.s.request("login", {"restore":True})
+        self.addCleanup(self.s.reset)     # 登录会给运行中的实例起同步线程，不停掉会混进后面的测试
         self.assertTrue(login["ok"])
         self.assertEqual(login["relay_method"], "auto")
         self.assertNotIn("modelscope", login)
