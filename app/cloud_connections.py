@@ -222,7 +222,7 @@ class Connections:
                 try:
                     client = self.s._connect(info)
                 except Exception as exc:
-                    if connection_error(exc):
+                    if connection_error(exc) and not isinstance(exc, ct.Unreachable):
                         raise ct.ChannelFailure("SSH 连接失败") from exc
                     raise
                 client._wwy_dial = lambda: self.s._connect(info)

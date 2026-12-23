@@ -11,6 +11,7 @@ import time
 from urllib.parse import urlsplit
 
 import cloud_ai
+import cloud_bridge
 from cloud_connections import Connections, connection_error
 import cloud_gpu
 from cloud_gpu import GPUS, NotStarted, pick_gpus, wait_minutes
@@ -37,7 +38,7 @@ _OPS = frozenset("""
     model_detail model_words model_hash plugins plugin_move bridge plugin list pull upload catalog
     website sync_preference browser_target background_sync sync_stop perf perf_stop status cancel
     config_get config_update tuning relay_method relay_test images sync_state
-    sync_folder instance_page select_instance mirror_refresh mirror_switch balance
+    sync_folder instance_page select_instance mirror_refresh mirror_switch balance bridge_zip
 """.split()) | cq.OPS
 
 
@@ -209,7 +210,7 @@ class Session:
         with self._lock:
             pins = dict(self.pins)
         try:
-            client = ct.connect(info, pins, lambda: None)
+            client = ct.connect(dict(info, app_port=self.bindings.get(iid, {}).get("port")), pins, lambda: None)
         except (OSError, EOFError):
             if self._context.get().op in ("queue", "watch"):
                 raise ct.ChannelFailure("SSH 连接失败，请检查网络及实例状态") from None
@@ -544,8 +545,7 @@ class Session:
     def inspect(self, client, profile, stats=False):
         meta = ct.remote(client, self.report, "discover", kind=profile["kind"], root=profile["root"],
                          port=profile["port"], stats=stats, expected=cc.argv(profile))
-        meta.setdefault("paths", {}).update(profile.get("paths", {}))
-        return meta
+        return cloud_bridge.merge(meta, profile)
 
     def wait(self, seconds):
         self.cancel.wait(seconds)
@@ -731,7 +731,8 @@ class Session:
             if kind == "webui" and root != "/root/wwy-forge":
                 raise CloudError("只允许重启 WWY 管理的 Forge，原应用未停止")
             # Freeze discovery to this checkout after its process disappears.
-            profile = dict(profile, root=root, port=profile["port"] or cc.PORTS[kind])
+            again = cloud_bridge.relaunch(meta, profile)   # 停掉以后就看不到原来的命令了，先记下
+            profile = dict(profile, root=root, port=profile["port"] or again.get("port") or cc.PORTS[kind])
             cc.argv(profile)  # Reject invalid options before stopping a working service.
         launched = False
         with self._lock:
@@ -747,7 +748,11 @@ class Session:
                     note = " · 已适配插件，重启云端应用后生效"
             except Exception:
                 ai, warning = False, "插件适配失败，请核对插件版本"
-        if restarting:
+        if restarting and kind == "comfy" and getattr(c, "_wwy_web", False) is True:
+            task.restart_phase = "launching"
+            c, meta, warning = cloud_bridge.restart(self, iid, info, c, profile, meta, again)
+            launched = True
+        elif restarting:
             self.report(f"停止 {name}…")
             self.check()
             task.restart_phase = "stopping"
@@ -771,7 +776,7 @@ class Session:
                 # A start.d process seen here or by the worker may die before
                 # readiness. Only a child actually spawned by us uses our attempt.
                 if not meta["root"]:
-                    raise CloudError("未识别应用目录，请在高级选项指定目录、端口后连接已有实例")
+                    raise CloudError("未识别应用目录。别的作者的镜像请装桥接插件（实例管理 → 下载桥接插件），或在高级选项指定目录、端口")
                 if bridge_pending:
                     cf.bridge(c, APP_DIR, meta["root"], kind)
                     bridge_pending = False
@@ -781,7 +786,8 @@ class Session:
                     self.check()
                     task.restart_phase = "launching"
                 result = ct.remote(c, self.report, "launch", root=meta["root"], kind=kind,
-                                   port=profile["port"] or cc.PORTS[kind], argv=cc.argv(profile))
+                                   port=profile["port"] or cc.PORTS[kind], argv=cc.argv(profile),
+                                   **({k: v for k, v in again.items() if k != "port"} if restarting else {}))
                 launched = result.get("started") is not False
                 phase = f"正在启动 {kind}" if launched else "等待镜像自启动"
             elif kind == "webui" and not meta["active"]:
@@ -800,7 +806,7 @@ class Session:
         if not meta["port"]:
             raise CloudError("服务未就绪，请核对日志与端口。实例仍可能计费。")
         self.check()
-        if restarting and not launched and kind != "trainer" and not meta.get("args_match"):
+        if restarting and not launched and kind != "trainer" and not again.get("command") and not meta.get("args_match"):
             raise CloudError("镜像自启服务抢先启动，未确认新参数生效，请检查启动日志")
         with self._lock:
             old = self.tunnels.get(iid)
@@ -847,7 +853,7 @@ class Session:
         self.check()
         if restarting:
             elapsed = int(time.monotonic() - restart_at)
-            return dict(connected=True, app_ready=True, cmd_args=cc.preview(profile),
+            return dict(connected=True, app_ready=True, cmd_args=cloud_bridge.shown(profile, again),
                         launched=launched, restart_needed=False, meta=meta,
                         message=f"已重启 {name} · 用时 {elapsed} 秒{note}",
                         warning=warning)
@@ -886,7 +892,7 @@ class Session:
                         or not (task.shared or isinstance(exc, ct.ChannelFailure))):
                     raise
                 safe = op in ("plugins","model_index","model_detail","list","log","inspect","perf",
-                              "sync_outputs","detect_kind","pull","mirror_refresh")
+                              "sync_outputs","detect_kind","pull","mirror_refresh","bridge")
                 if self.links.protect_startup(iid, task):
                     raise CloudError("启动中，读取超时，请稍后刷新") from None
                 if ct.busy(task.active):
@@ -897,7 +903,7 @@ class Session:
                 self.links.forget(iid, task.active)
                 task.active, task.shared = None, False
                 if attempt:
-                    raise CloudError("SSH 重连失败，请检查实例连接") from None
+                    raise CloudError(str(exc) if isinstance(exc, ct.Unreachable) else "SSH 重连失败，请检查实例连接") from None
                 fresh = self.links.info(iid, fresh=True)
                 if fresh["status"] != "running":
                     if task.op == "watch":
@@ -1301,6 +1307,8 @@ class Session:
             return dict(ok=False, error="请求参数必须是对象")
         if op == "status":
             return self.task_status()
+        if op == "bridge_zip":     # 只写本机文件：不用登录，也不占任务
+            return cloud_bridge.export(self.owner)
         iid = req.get("iid") or ""
         if not isinstance(iid, str):
             return dict(ok=False, error="实例 ID 无效")
@@ -1436,7 +1444,7 @@ class Session:
                 self.sync.reconcile()
             return {"ok": True, **result}
         except Exception as exc:
-            message = str(exc) if isinstance(exc, CloudError) else "云端操作失败 · " + type(exc).__name__
+            message = str(exc) if isinstance(exc, (CloudError, ct.Unreachable)) else "云端操作失败 · " + type(exc).__name__
             if isinstance(exc, NotStarted):
                 return dict(ok=False, error=message, not_started=True)
             if task.cancel.is_set() and not isinstance(exc, cr.CleanupError):

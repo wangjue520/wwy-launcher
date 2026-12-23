@@ -189,6 +189,64 @@ def _processes():
     return rows
 
 
+BRIDGE_DIRS = (Path.home()/".wwy/comfy", Path("/root/.wwy/comfy"), Path("/tmp/.wwy-comfy"))
+BRIDGE_ROLES = ("models", "plugins", "output", "input", "Checkpoint", "DiffusionModel", "TextEncoder",
+                "LoRA", "ControlNet", "Embedding", "VAE", "Upscaler")
+
+
+def bridges():
+    """装了桥接插件的 ComfyUI 自己写下的目录 / 端口 / Python；进程已经不在的不算"""
+    found = {}
+    for folder in dict.fromkeys(BRIDGE_DIRS):
+        for file in sorted(folder.glob("[0-9]*.json")):
+            try:
+                row = json.loads(file.read_text(encoding="utf-8"))
+                pid, root = int(row["pid"]), Path(row["root"])
+                paths = {k: v for k, v in row["paths"].items() if k in BRIDGE_ROLES and isinstance(v, str)
+                         and v.startswith("/") and ".." not in v.split("/")}
+                argv = [str(a) for a in row["argv"]]
+                if row["format"] == 1 and root.is_absolute() and root.is_dir() and _alive(pid, row["birth"]):
+                    found[pid] = dict(pid=pid, root=root, port=int(row["port"]), paths=paths,
+                                      python=str(row["python"]), argv=argv, cwd=str(row["cwd"]))
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                continue
+    return list(found.values())
+
+
+def _pick_bridge(req):
+    rows = bridges() if req["kind"] == "comfy" else []
+    if req.get("root"):
+        want = Path(req["root"]).resolve()
+        rows = [r for r in rows if r["root"].resolve() == want]
+    if req.get("port"):
+        rows = [r for r in rows if r["port"] == int(req["port"])] or rows
+    # 开着好几个时，先要能访问的那个
+    return next((r for r in rows if len(rows) > 1 and probe(r["port"], "comfy")), rows[0] if rows else None)
+
+
+def find_comfy(top=Path("/"), depth=6, limit=8, seconds=6):
+    """按文件特征找 ComfyUI（文件夹不一定叫 ComfyUI）；不进系统目录、模型和 Python 库"""
+    skip = {"proc", "sys", "dev", "run", "boot", "lib", "lib64", "usr", "bin", "sbin", "etc", "var", "site-packages",
+            "node_modules", "models", "custom_nodes", "__pycache__", "pkgs", ".git", ".cache", ".xgcos"}
+    end, found, level = time.monotonic()+seconds, [], [Path(top)]
+    for _ in range(depth+1):
+        below = []
+        for folder in level:
+            if time.monotonic() > end or len(found) >= limit:
+                return found
+            try:
+                with os.scandir(folder) as rows:
+                    names = {r.name: r for r in rows}
+                if {"main.py", "folder_paths.py", "comfy"} <= names.keys():
+                    found.append(folder)
+                    continue
+                below += [folder/n for n, r in names.items() if n not in skip and r.is_dir(follow_symlinks=False)]
+            except OSError:
+                continue
+        level = below
+    return found
+
+
 def _protected(args):
     names = [Path(arg).name.lower() for arg in args[:4]]
     return any(x.startswith(("sshd", "jupyter", "ipykernel", "cloud_worker.py")) for x in names)
@@ -225,6 +283,10 @@ def _targets(rows, kind, root):
             match = re.search(r"(?:^| )--port[= ](\d+)(?: |$)", " ".join(args[entry[1]+1:]))
             if match:
                 ports.add(int(match[1]))
+    for row in bridges() if kind == "comfy" else ():      # 用包装脚本启动的，从命令行认不出来
+        if row["root"].resolve() == root and row["pid"] in rows and row["pid"] not in protected:
+            seeds.add(row["pid"])
+            ports.add(row["port"])
     if len(ports) > 1:
         raise ValueError("同一目录有多个应用端口，已停止重启，请先核对进程")
     selected = set(seeds)
@@ -296,7 +358,7 @@ def stop_app(req):
     root = Path(req["root"])
     port = int(req["port"])
     if (kind not in ENTRY or not root.is_absolute() or not root.is_dir()
-            or not 1024 <= port <= 65535):
+            or not 1 <= port <= 65535):
         raise ValueError("无法确认应用目录或端口")
     root = root.resolve()
     if (root == root.parent or not (root/ENTRY[kind]).is_file()
@@ -335,6 +397,7 @@ def discover(req):
     if user_root:
         roots.append(Path(user_root))
     active = False
+    command = {}
     detected = {}
     args_match = False
     for proc in PROC.glob("[0-9]*"):
@@ -348,6 +411,7 @@ def discover(req):
             if user_root and d != Path(user_root).resolve():
                 continue
             if kind == "comfy" and not active:
+                command = dict(command=args[script_index:], cwd=str(cwd))
                 def arg_path(flag):
                     for i, a in enumerate(args):
                         if a == flag and i+1 < len(args):
@@ -377,6 +441,16 @@ def discover(req):
                 ports.append(7860)
         except (OSError, ValueError):
             continue
+    bridge = _pick_bridge(req)
+    if bridge:
+        # 插件是 ComfyUI 自己报的，比从命令行猜的准
+        roots.insert(0, bridge["root"])
+        detected = dict(bridge["paths"])
+        if not req.get("port"):
+            ports.insert(0, bridge["port"])
+        expected = req.get("expected")
+        args_match = bool(expected) and bridge["argv"][1:][:len(expected)] == expected
+        active = True
     if not roots:
         if kind == "comfy":
             for parent in [Path("/root"), Path("/workspace"), Path("/opt"), Path("/home"), Path("/data"), Path("/mnt")]:
@@ -384,6 +458,7 @@ def discover(req):
                     roots.extend(p for p in parent.glob(pattern) if "comfy" in p.name.lower() and valid(p))
                 if roots:
                     break
+            roots = roots or find_comfy()
         else:
             roots.append(FORGE if kind == "webui" else Path("/root/wwy-lora-trainer"))
     root = roots[0] if roots else None
@@ -406,6 +481,9 @@ def discover(req):
     if root and valid(root):
         result["free"] = shutil.disk_usage(root).free
         result["args_match"] = args_match
+        if kind == "comfy" and active:
+            result["python"] = bridge["python"] if bridge else app_python(root, kind)
+            result.update(dict(bridge=True, command=bridge["argv"], cwd=bridge["cwd"]) if bridge else command)
         if kind == "webui":
             result["webui_branch"], detected["output"] = forge_paths(root)
     if kind == "webui" and root == FORGE and not port:
@@ -553,15 +631,88 @@ def launch(req):
         argv = [*defaults, "--port", port, *req.get("flags", [])]
     if kind == "webui":
         return _launch_forge(root, port, argv, env)
-    py = app_python(root, kind)
-    if kind == "comfy":
+    py = req.get("python") if os.path.isfile(req.get("python") or "") else app_python(root, kind)
+    cwd = root
+    if kind == "comfy" and req.get("command"):            # 没改过启动参数：按镜像作者原来的命令重新启动
+        args = list(req["command"])
+        cwd = req.get("cwd") or root
+    elif kind == "comfy":
         args = ["main.py", *argv]
     else:
         args = ["app/main.py", "--no-browser", "--port", port]
     with LOG.open("wb") as log:
-        p = subprocess.Popen([py, *args], cwd=root, env=env,
+        p = subprocess.Popen([py, *args], cwd=cwd, env=env,
                              start_new_session=True, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
     return dict(pid=p.pid)
+
+
+RESTART = Path("/root/.wwy/restart.json")
+
+
+def _restart(req, wait=300):
+    """停掉再启动，中间不需要任何人连着。新参数起不来，就按原来的命令恢复，免得把自己锁在外面"""
+    port = int(req["port"])
+
+    def note(state, **data):
+        RESTART.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        tmp = RESTART.with_suffix(".tmp")
+        tmp.write_text(json.dumps(dict(id=req["id"], state=state, **data)))
+        os.replace(tmp, RESTART)
+
+    def up(pid, port):
+        end = time.monotonic()+wait
+        while time.monotonic() < end:
+            if probe(port, req["kind"]):
+                return True
+            try:
+                if os.waitpid(pid, os.WNOHANG)[0]:
+                    return False
+            except ChildProcessError:
+                return False
+            time.sleep(1)
+        return False
+
+    try:
+        note("stopping")
+        stop_app(dict(req, port=req.get("old_port") or port))
+        note("launching")
+        if up(launch(req)["pid"], port):
+            return note("ready")
+        old = req.get("original")
+        if old and not req.get("command"):
+            stop_app(req)
+            if up(launch(dict(req, command=old, port=req.get("old_port") or port))["pid"], req.get("old_port") or port):
+                return note("ready", restored=True)
+        note("failed", error="应用没有启动成功，请查看启动日志")
+    except Exception as exc:
+        note("failed", error=str(exc)[:200] if isinstance(exc, ValueError) else type(exc).__name__)
+
+
+def relaunch(req):
+    """经 ComfyUI 自己的网页通道连着时用：应用一停通道就断，所以交给一个独立进程做完"""
+    if req.get("result"):
+        try:
+            row = json.loads(RESTART.read_text())
+        except (OSError, ValueError):
+            return {}
+        return row if row.get("id") == req["id"] else {}
+    sys.stdout.flush()
+    pid = os.fork()
+    if pid:
+        os.waitpid(pid, 0)
+        return dict(started=True)
+    try:
+        os.setsid()
+        if os.fork():
+            os._exit(0)
+        null = os.open(os.devnull, os.O_RDWR)
+        for fd in (0, 1, 2):
+            os.dup2(null, fd)
+        time.sleep(1.5)                       # 让这次应答先送回去
+        _restart(req)
+    finally:
+        os._exit(0)
+
 
 
 def verify(path, size, digest):
@@ -757,12 +908,16 @@ def app_python(root, kind):
     found = set()
     for pid, (_, birth, argv, cwd) in _processes().items():
         try:
-            # A bare "python" was searched on PATH, not relative to the application's cwd.
-            if os.path.basename(argv[0]) == argv[0]:
-                continue
             entry = _entry(argv, cwd, kind)
             if not entry or entry[0] != root:
                 continue
+            # A bare "python" was searched on PATH, not relative to the application's cwd.
+            if os.path.basename(argv[0]) == argv[0]:
+                env = dict(row.split("=", 1) for row in (PROC/str(pid)/"environ").read_bytes()
+                           .decode(errors="replace").split("\0") if "=" in row)
+                argv = [shutil.which(argv[0], path=env.get("PATH") or "") or ""]
+                if not argv[0]:
+                    continue
             # Keep the venv path: resolving bin/python follows the symlink to system Python.
             python = cwd/argv[0]
             proc = PROC/str(pid)
@@ -1321,6 +1476,8 @@ def run(req):
         return stop_app(req)
     if op == "launch":
         return launch(req)
+    if op == "relaunch":
+        return relaunch(req)
     if op == "chunks":
         dest = Path(req["dest"])
         if dest.exists():

@@ -12,6 +12,8 @@ WWY 启动器桥接插件（由启动器自动放进 custom_nodes，启动器更
   网页没打开就先存着，网页一打开（/wwy_bridge/pending）自动载入
 · /wwy_bridge/vram（+ /go）：启动器的「显存自动让路」（实验室功能，没开就什么都不做）——
   同时开着几个占显存的程序时，开始运行工作流前先停一下（最多几秒），等启动器让别的程序把显存让出来
+· where.py：云端（Linux）启动时把真实的目录 / 端口 / Python 写到 ~/.wwy/comfy，启动器连别的作者的镜像时读它
+· relay.py：仙宫云的 SSH 入口不通时，启动器改从 ComfyUI 的网页地址连进来（只在仙宫云容器里启用，照旧要 SSH 密码）
 · 不想要：在 ComfyUI-Manager 里停用，或把文件夹改名成 wwy_launcher_bridge.disabled（启动器不会再放回来）
 """
 import json
@@ -22,7 +24,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {}
 WEB_DIRECTORY = "./web"
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS", "WEB_DIRECTORY"]
 
-VERSION = 4
+VERSION = 5
 
 # 下拉框里的模型找不到对应目录时，按输入名猜
 _INPUT_FOLDERS = {
@@ -327,3 +329,15 @@ except ImportError:         # 不在 ComfyUI 里（单测）
     pass
 except Exception as e:      # 接口变了：网页那边发不出来而已，不影响 ComfyUI
     print(f"[WWY诊断] 桥接插件没能注册接口：{e}", flush=True)
+
+
+try:
+    from . import where as _where
+    _where.start()
+except Exception as _e:
+    print("[WWY桥接] 目录信息没有启用：%s" % _e)
+try:
+    from . import relay as _relay
+    _relay.start(VERSION)
+except Exception as _e:
+    print("[WWY桥接] 网页通道没有启用：%s" % _e)

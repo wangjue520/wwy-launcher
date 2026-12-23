@@ -530,7 +530,7 @@
     el("open").className="btn btn-primary btn-lg";el("release").className="btn btn-lg";
     el("wait-place").append(el("boot-gpu-label"),el("wait-label"),oldCard.querySelector(".x-usage"));
     mount(page("instances"),`<div class="x-only x-area" id="x-workspace">
-      <div class="action-row" id="x-manager-actions"><button class="btn btn-primary" id="x-add">部署新的实例…</button><button class="btn" id="x-edit-instance">高级选项</button></div>
+      <div class="action-row" id="x-manager-actions"><button class="btn btn-primary" id="x-add">部署新的实例…</button><button class="btn" id="x-edit-instance">高级选项</button><button class="btn" id="x-bridge-zip" title="别的作者的 ComfyUI 镜像，目录和端口都不一样；装上这个插件启动器就能认出来">下载桥接插件…</button></div>
       <div class="hint" id="x-inventory-warning" hidden></div><div class="x-refresh-row"><div class="card-title">已有实例<span class="card-title-hint" id="x-counts"></span></div>
       <div id="x-refresh-controls" class="x-refresh-controls">
         <label class="chk-row"><input type="checkbox" id="x-auto-refresh" checked><i></i><span>每 30 秒自动刷新</span></label>
@@ -550,6 +550,10 @@
       </section>
     </div>`);
     on("bookmark",addBookmark);
+    on("bridge-zip",async()=>{
+      if(!await App.confirm("下载桥接插件","用别的作者的 ComfyUI 镜像时，模型、输出、端口的位置都不一样。装上这个插件，启动器就能自动认出来；仙宫云的 SSH 入口断掉时，也能改从网页地址连进去。\n\n1. 点实例的「Jupyter」，把压缩包放进 ComfyUI 的 custom_nodes 文件夹并解压\n2. 重启云端的 ComfyUI\n3. 回到启动器，点这台实例的「打开」\n\n会存到「下载」文件夹，里面有一份详细的使用方法。","下载并打开文件夹"))return;
+      call("bridge_zip");
+    });
     el("image-query").oninput=library;change("image-filter",library);
     on("from-library",()=>el("local-models").click());
     on("upload-more",()=>go("data"));
@@ -752,7 +756,7 @@
     if(r.meta){
       const m=r.meta;
       el("stats").textContent=[m.root||"目录待指定",m.port?"端口 "+m.port:"未检测到服务",
-        m.free?"可用 "+App.fmtBytes(m.free):"",m.gpu||"",m.paths?.models?"模型 "+m.paths.models:"",m.paths?.output?"输出 "+m.paths.output:"",m.choices?.length>1?"候选目录 "+m.choices.join(" / "):""].filter(Boolean).join("  ·  ");
+        m.bridge?"桥接插件已连接":"",m.free?"可用 "+App.fmtBytes(m.free):"",m.gpu||"",m.paths?.models?"模型 "+m.paths.models:"",m.paths?.output?"输出 "+m.paths.output:"",m.choices?.length>1?"候选目录 "+m.choices.join(" / "):""].filter(Boolean).join("  ·  ");
     }
     if(r.plugins||r.log!==undefined){
       el("result").hidden=false;
@@ -1257,7 +1261,7 @@
     </details>
   </details>
   <details class="card" id="x-tools"><summary>插件与日志</summary>
-    <div class="hint">桥接插件用于从图片信息和输出管理发送工作流或参数。同步后需重启云端应用，已有任务请先保存。</div>
+    <div class="hint">桥接插件用于从图片信息和输出管理发送工作流或参数，也会把云端 ComfyUI 的真实目录告诉启动器。同步后需重启云端应用，已有任务请先保存。</div>
     <div class="x-row"><button id="x-bridge" class="btn">同步 WWY 桥接插件</button><button id="x-plugins" class="btn">查看插件</button><button class="btn" id="x-log">查看启动日志</button></div>
     <div class="x-row"><input class="x-flex" id="x-repo" type="text" placeholder="https://github.com/作者/仓库"><button class="btn" id="x-plugin">安装云端插件</button></div>
     <pre id="x-result" hidden></pre>
