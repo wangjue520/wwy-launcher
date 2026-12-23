@@ -1049,7 +1049,7 @@
         const meta=q.status==="failed"||q.status==="canceled"?(q.error||QSTATE[q.status]):q.status==="running"?[q.message,size,q.speed?App.fmtBytes(q.speed)+"/s":"",q.eta?"剩 "+fmtEta(q.eta):""].filter(Boolean).join(" · "):q.status==="done"?(q.warning||q.message||"完成"):size||"等待前面的传完";
         const act=(a,t)=>`<button class="btn btn-xs" data-qact="${a}" data-qid="${esc(q.id)}">${t}</button>`;
         const acts=q.status==="queued"?act("top","置顶")+act("up","上移")+act("cancel","取消"):q.status==="running"?act("cancel","停止"):["failed","canceled"].includes(q.status)?act("retry","重试"):"";
-        return `<div class="xq-item" data-state="${q.status}"><div class="xq-top"><span class="xq-kind">${QKIND[q.kind]||q.kind}</span><b title="${esc(q.name)}">${esc(q.name)}</b><span class="xq-num">${q.status==="running"?p+"%":QSTATE[q.status]||""}</span></div>
+        return `<div class="xq-item" data-state="${q.status}"><div class="xq-top"><span class="xq-kind">${q.kind==="upload"&&q.role==="input"?"图片":QKIND[q.kind]||q.kind}</span><b title="${esc(q.name)}">${esc(q.name)}</b><span class="xq-num">${q.status==="running"?p+"%":QSTATE[q.status]||""}</span></div>
           <div class="xq-bar"><i style="width:${q.status==="done"?100:p}%"></i></div><div class="xq-meta" title="${esc(meta)}">${esc(meta)}</div>${acts?'<div class="xq-acts">'+acts+"</div>":""}</div>`;
       }).join("")+"</div>").join("");
   }

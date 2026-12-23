@@ -87,6 +87,12 @@ class Offline(unittest.TestCase):
 
 
 class QueueTests(Offline):
+    def test_role_is_shown_but_paths_are_not(self):
+        """界面要能分清传的是模型还是训练集图片；本机路径不发给界面"""
+        self.assertEqual(cq.public({"id": "1", "kind": "upload", "_args": {"role": "input", "paths": ["C:/x.png"]}}),
+                         {"id": "1", "kind": "upload", "role": "input"})
+        self.assertNotIn("role", cq.public({"id": "2", "kind": "pull", "_args": {}}))
+
     def test_busy_retries_cancelable(self):
         delays, messages = [], []
         def run(task, op, req):
