@@ -294,7 +294,7 @@ class Restart(unittest.TestCase):
         self.assertTrue(result["ok"],result)
         self.assertIn("ComfyUI",result["message"])
         self.forward.assert_called_once_with(self.old.client,8189)
-        self.assertIn("--lowvram",self.remote.call_args_list[2].kwargs["argv"])
+        self.assertIn("--lowvram",next(c for c in self.remote.call_args_list if c.args[2]=="launch").kwargs["argv"])
         self.old.retire.assert_called_once()
         self.old.close.assert_not_called()
         self.other.close.assert_not_called()

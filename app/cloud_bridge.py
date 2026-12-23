@@ -1,4 +1,5 @@
 """别的作者的 ComfyUI 镜像：读桥接插件报的目录，按作者原来的命令重启，导出插件给用户自己装。"""
+import base64
 import os
 import shlex
 from pathlib import Path
@@ -9,6 +10,7 @@ import zipfile
 from cloud_transport import CloudError
 import cloud_config as cc
 import cloud_transport as ct
+import cloud_jupyter
 import cloud_ws
 from cloud_connections import connection_error
 
@@ -22,9 +24,9 @@ GUIDE = """WWY 桥接插件 · 使用方法（给仙宫云上别的作者的 Com
 真实位置告诉启动器，传模型、同步出图、打开网页就都能对上。仙宫云的 SSH 入口断掉、启动器连不上的时候，
 也能改从 ComfyUI 的网页地址连进来（照旧要实例的 SSH 密码）。不加节点，不改作者的任何文件。
 
-一、先试试不用手动装的办法
-  启动器切到「仙宫云」→ 选中这台实例 →「插件管理」→「同步 WWY 桥接插件」→ 重启云端 ComfyUI。
-  提示「未识别应用目录」或「SSH 入口连不上」，再用下面的办法。
+一、一般不用手动装
+  在启动器里开的 ComfyUI 实例会自动装好。已经开着的实例：「实例管理」→「安装桥接插件…」→「自动安装」，
+  启动器自己找到 custom_nodes 装进去。提示装不进去时，再用下面的办法。
 
 二、手动装
   1. 启动器「实例管理」里，点这台实例的「Jupyter」。没有的话，到仙宫云控制台打开这台实例的 JupyterLab。
@@ -98,6 +100,157 @@ def restart(session, iid, info, client, profile, meta, again, limit=420):
         if row.get("state") == "ready":
             note = "新的启动参数没能启动，已按镜像原来的参数恢复" if row.get("restored") else ""
             return client, session.inspect(client, profile), note
+
+
+def files():
+    """插件的全部文件，跟着请求一起发过去：云端不用联网下载"""
+    return {f.relative_to(SOURCE).as_posix(): base64.b64encode(f.read_bytes().replace(b"\r\n", b"\n")).decode()
+            for f in sorted(SOURCE.rglob("*")) if f.suffix in (".py", ".js")}
+
+
+def quiet(session, client, profile, restarting=False):
+    """打开实例时顺手装上，不重启、不打扰：装不上也不影响打开。返回要加在提示后面的话"""
+    if profile["kind"] != "comfy":
+        return ""
+    try:
+        row = ct.remote(client, session.report, "bridge_install", root=profile["root"], port=profile["port"],
+                        files=files())
+    except Exception as exc:
+        if connection_error(exc):
+            raise
+        return ""
+    if restarting or not row.get("changed") or not row.get("active") and not row.get("port"):
+        return ""                 # 还没启动的，这次启动就会加载
+    return " · 桥接插件已自动装好"
+
+
+def by_jupyter(session, info, profile):
+    """SSH 进不去：经这台实例的 Jupyter 装好插件，再重启 ComfyUI，之后就能走它的网页通道"""
+    iid = info["id"]
+    with cloud_jupyter.Jupyter(info, session.check) as j:
+        session.report("经 Jupyter 安装桥接插件…")
+        row = j.run("bridge_install", report=session.report, root=profile["root"], port=profile["port"],
+                    files=files())
+        if row.get("choices") or not row.get("port"):
+            return row            # 要用户选目录，或者 ComfyUI 还没起来
+        cloud_ws.forget(iid)
+        if row["loaded"] and not row["changed"] and cloud_ws.find(dict(info, app_port=row["port"])):
+            return dict(row, ready=True)
+        if row["busy"]:
+            raise CloudError("桥接插件已装好。这台 ComfyUI 正在跑图，没有重启它，跑完后再点「打开」")
+        if not row["command"]:
+            raise CloudError("桥接插件已装好，但认不出这台 ComfyUI 的启动命令。请把实例停止再启动，然后点「打开」")
+        rid = uuid.uuid4().hex
+        session.report("重启 ComfyUI…")
+        j.run("relaunch", id=rid, kind="comfy", root=row["root"], port=row["port"], old_port=row["port"],
+              original=row["command"], command=row["command"], cwd=row["cwd"], python=row["python"], argv=[])
+        began = time.monotonic()
+        while time.monotonic()-began < 420:
+            session.report("等 ComfyUI 重新启动 · %d 秒" % (time.monotonic()-began))
+            session.wait(4)
+            state = j.run("relaunch", id=rid, result=True)
+            if state.get("state") == "failed":
+                raise CloudError(state.get("error") or "ComfyUI 没有启动成功")
+            if state.get("state") == "ready":
+                cloud_ws.forget(iid)
+                if cloud_ws.find(dict(info, app_port=row["port"])):
+                    return dict(row, ready=True)
+                raise CloudError("桥接插件已装好，但网页通道没有应答，请在仙宫云控制台查看这台实例")
+        raise CloudError("ComfyUI 重启后一直没有起来，请在仙宫云控制台查看这台实例")
+
+
+class Early:
+    """打开实例时 SSH 一直不通：每隔一会儿试着经 Jupyter 把插件装好。装不了的只试到说得清原因为止"""
+    AFTER, EVERY, SHUT = 40, 20, 150
+
+    def __init__(self):
+        self.next, self.note, self.missed = self.AFTER, "", 0
+
+    def attempt(self, session, info, profile, waited):
+        """装好并且能连了返回 True"""
+        if self.next is None or waited < self.next or profile["kind"] != "comfy":
+            return False
+        self.next = waited + self.EVERY
+        try:
+            row = by_jupyter(session, info, profile)
+        except OSError:
+            return False                      # Jupyter 也还没起来
+        except CloudError as exc:
+            session.check()
+            self.next, self.note = None, str(exc)
+            return False
+        if row.get("choices"):
+            self.next, self.note = None, "有几个 ComfyUI，请在「实例管理 → 安装桥接插件」里选一个"
+        return bool(row.get("ready"))
+
+    def shut(self, info, waited):
+        """作者把 SSH 和 Jupyter 都关了：平台不给 SSH 端口，Jupyter 也不让进，再等也没用"""
+        return bool(self.note and not info.get("ssh_port") and waited >= self.SHUT)
+
+    def refresh(self, links, iid, info):
+        """重新查实例。网络偶尔断一下就用上次的信息接着等，连着几次都查不到才报错"""
+        try:
+            info = links.info(iid, fresh=True)
+            self.missed = 0
+        except CloudError:
+            self.missed += 1
+            if self.missed > 4:
+                raise
+        if info["status"] != "running":
+            raise CloudError("实例未运行") from None
+        return info
+
+    def gave_up(self, info, waited, opened="已打开镜像服务地址，"):
+        if self.shut(info, waited):
+            return opened + "这个镜像的作者关掉了 SSH 和 Jupyter，启动器连不进去，只能在网页里直接用"
+        if not opened:
+            return "SSH 等了 %d 分钟还没连上，请检查实例的密码登录与 SSH 地址" % (waited // 60)
+        return ("SSH 等了 %d 分钟还没通，%s文件联动暂不可用；稍后选中这个实例点「连接」再试" % (waited // 60, opened)
+                + ("。" + self.note if self.note else ""))
+
+
+def button(session, info, req):
+    """界面上的「自动安装」。认出是 ComfyUI 就记下来；用户选过目录的，以后也用它"""
+    profile = session.profile(info, dict(req, kind="comfy"))
+    result = install(session, info, profile)
+    if not result.get("choices"):
+        with session._lock:
+            session.bindings[info["id"]] = dict(profile)
+            session.save_config(info["id"], profile)
+    return result
+
+
+def install(session, info, profile):
+    """按钮：自动找到 custom_nodes 装好。SSH 通就走 SSH，不通走 Jupyter"""
+    if info["status"] != "running":
+        raise CloudError("实例未运行，请先启动实例")
+    try:
+        client = session.links.acquire(info)
+    except Exception as exc:
+        if not connection_error(exc):
+            raise
+        try:
+            row = by_jupyter(session, info, profile)
+        except OSError as down:
+            raise CloudError("SSH 和 Jupyter 都连不上，请稍后再试") from down
+        except CloudError as shut:
+            if "Jupyter" not in str(shut):
+                raise
+            raise CloudError("装不了：平台的 SSH 入口连不上，" + str(shut) + "。这台只能在网页里直接用") from shut
+        if not row.get("choices") and not row.get("ready"):
+            raise CloudError("桥接插件已装好，ComfyUI 还没有启动，稍后再点「打开」")
+    else:
+        row = ct.remote(client, session.report, "bridge_install", root=profile["root"], port=profile["port"],
+                        files=files())
+    if row.get("choices"):
+        return dict(choices=row["choices"], message="这台实例里有几个 ComfyUI，请选择正在用的那个")
+    fresh = row.get("ready") or row["loaded"] and not row["changed"]
+    text = "桥接插件已在 " + row["folder"]
+    if row["blocked"]:
+        return dict(folder=row["folder"], warning=text + "，但镜像用 --disable-all-custom-nodes 关掉了所有插件，不会生效")
+    return dict(folder=row["folder"], ready=bool(fresh), busy=row["busy"],
+                can_restart=bool(not fresh and row["command"]),
+                message=text + ("，已经生效" if fresh else "，重启 ComfyUI 后生效"))
 
 
 def downloads():

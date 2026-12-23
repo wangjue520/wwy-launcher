@@ -649,6 +649,81 @@ def launch(req):
 RESTART = Path("/root/.wwy/restart.json")
 
 
+def _serving(roots):
+    """用包装脚本 / 改了名的 Python 启动的，_entry 认不出来：看哪个进程正在用这些目录 → {目录: 参数和工作目录}"""
+    found = {}
+    for pid, (_, _, args, cwd) in _processes().items():
+        if pid == os.getpid() or _protected(args):
+            continue
+        for root in roots:
+            if any(a.endswith("main.py") and (cwd/a).resolve() == root/"main.py" for a in args[1:]):
+                found[root] = args, cwd
+            elif cwd == root and Path(args[0]).name.startswith("python"):
+                found.setdefault(root, (args, cwd))
+    return found
+
+
+def bridge_target(req):
+    """这台机器上正在用的 ComfyUI 和它的 custom_nodes。分不清是哪一个时不猜，把几个目录交给用户选"""
+    meta = discover(dict(req, kind="comfy"))
+    marker = ENTRY["comfy"]
+    roots = list(dict.fromkeys(Path(r).resolve() for r in meta["choices"]
+                               if (Path(r)/marker).is_file() and (Path(r)/"comfy").is_dir()))
+    if not roots:
+        raise ValueError("没有找到 ComfyUI 文件夹")
+    root, plugins = roots[0], meta["paths"].get("plugins") if meta["active"] else ""
+    if not meta["active"] or (len(roots) > 1 and not meta.get("bridge")):
+        serving = _serving(roots)
+        if len(serving) == 1:
+            root = next(iter(serving))
+        elif len(roots) > 1:
+            return meta, None, list(map(str, roots))
+        if root in serving and not plugins:
+            args, cwd = serving[root]
+            for i, a in enumerate(args):
+                if a.startswith("--base-directory"):
+                    value = a.split("=", 1)[1] if "=" in a else "".join(args[i+1:i+2])
+                    plugins = str((cwd/value).resolve()/"custom_nodes") if value else ""
+    return meta, root, Path(plugins or root/"custom_nodes")
+
+
+def bridge_install(req):
+    """把桥接插件放进正在用的那个 custom_nodes。只写自己的文件夹，内容一样就不动"""
+    import base64
+    meta, root, folder = bridge_target(req)
+    if root is None:
+        return dict(choices=folder)
+    dest = folder/"wwy_launcher_bridge"
+    changed = False
+    try:
+        for name, data in req["files"].items():
+            rel = Path(name)
+            if rel.is_absolute() or ".." in rel.parts:
+                raise ValueError("插件文件名无效")
+            data, target = base64.b64decode(data), dest/rel
+            if target.is_file() and target.read_bytes() == data:
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_name(target.name + ".part")
+            tmp.write_bytes(data)
+            os.replace(tmp, target)
+            changed = True
+    except OSError as exc:
+        raise ValueError("插件写不进 %s（%s）" % (folder, exc.strerror or type(exc).__name__))
+    command = meta.get("command") or []
+    result = dict(root=str(root), folder=str(folder), changed=changed, port=meta["port"], active=meta["active"],
+                  loaded=bool(meta.get("bridge")), command=command, cwd=meta.get("cwd") or "",
+                  python=meta.get("python") or "", blocked="--disable-all-custom-nodes" in command, busy=False)
+    if meta["port"]:
+        body, _ = _local_get(meta["port"], "/queue")
+        try:
+            queue = json.loads(body or b"{}")
+            result["busy"] = bool(queue.get("queue_running") or queue.get("queue_pending"))
+        except (ValueError, AttributeError):
+            pass
+    return result
+
+
 def _restart(req, wait=300):
     """停掉再启动，中间不需要任何人连着。新参数起不来，就按原来的命令恢复，免得把自己锁在外面"""
     port = int(req["port"])
@@ -1395,6 +1470,8 @@ def run(req):
         return performance()
     if op == "install_addon":
         return install_addon(req)
+    if op == "bridge_install":
+        return bridge_install(req)
     if op in ("speed_start", "speed_clean"):
         if not re.fullmatch("[0-9a-f]{32}", req["key"]):
             raise ValueError("无效测速目录")

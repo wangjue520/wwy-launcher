@@ -186,36 +186,33 @@ class Api(unittest.TestCase):
         self.assertEqual((self.lib/"a.safetensors.part").read_bytes(), b"half")
         self.assertEqual(len(list(self.lib.iterdir())), 3)
 
-    def test_library_is_made_next_to_the_launcher(self):
-        """没有实例也没有模型库：在启动器同级目录建一个"""
+    def test_nowhere_to_put_makes_no_folder(self):
+        """没有实例也没有模型库：不自己新建，告诉用户 LoRA 在哪"""
         self.put("r/a.safetensors", b"x")
         i = self.scan()["a.safetensors"]
-        made = str(self.root/outputs.LIB_DIR)
-
-        def turn_on(_self, path, on):
-            self.assertEqual((path, on), (made, True))
-            os.makedirs(os.path.join(path, "loras"))
-            root.append(os.path.join(path, "loras"))
-            return {"ok": True}
-        root = []
-        with mock.patch.object(outputs, "APP_DIR", str(self.root/"启动器")), \
-                mock.patch.object(outputs, "_lora_target", lambda me: (root[-1] if root else "", "共享模型库")), \
-                mock.patch.object(outputs.api_library, "_api_library_set", turn_on):
-            self.me.cfg = {}
+        before = sorted(p.name for p in self.root.iterdir())
+        with mock.patch.object(outputs, "_lora_target", lambda me: ("", "当前实例")):
             r = outputs._api_outputs_to_library(self.me, i)
-        self.assertTrue(r["ok"], r)
-        self.assertTrue(os.path.isfile(os.path.join(made, "loras", "a.safetensors")))
+        self.assertFalse(r["ok"])
+        self.assertIn(str(self.root/"run"/"r"), r["error"])
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), before)
 
-    def test_lost_library_does_not_fall_back(self):
-        """开着共享模型库、文件夹却没了：说清楚原位置，不改放进当前实例"""
-        gone = str(self.root/"没了的库")
-        self.me.cfg = {"model_library_enabled": True, "model_library_path": gone}
-        with mock.patch.object(outputs.api_library, "_lora_root", lambda me: "实例的目录"):
-            self.assertEqual(outputs._lost_library(self.me), gone)
-            self.assertEqual(ORIG_TARGET(self.me)[0], "")
-            os.makedirs(gone)
-            self.assertEqual(outputs._lost_library(self.me), "")
-            self.assertEqual(ORIG_TARGET(self.me)[0], "实例的目录")
+    def test_no_library_uses_the_current_instance(self):
+        """没开模型库、或者库文件夹不在了：放进当前 WebUI / ComfyUI 的 LoRA 文件夹，不新建模型库"""
+        self.put("r/a.safetensors", b"x")
+        i = self.scan()["a.safetensors"]
+        gone = self.root/"没了的库"
+        for n, (sub, cfg) in enumerate((("webui/models/Lora", {}), ("comfy/ComfyUI/models/loras", {"model_library_enabled": False}),
+                                        ("webui2/models/Lora", {"model_library_enabled": True, "model_library_path": str(gone)}))):
+            self.me.cfg = dict(cfg)
+            with mock.patch.object(outputs, "_lora_target", ORIG_TARGET), \
+                    mock.patch.object(outputs.api_library.ml, "instance_model_dirs", lambda *a: {"loras": str(self.root/sub)}), \
+                    mock.patch.object(outputs.cm, "active_instance", lambda cfg: {"name": "我的 WebUI"}):
+                r = outputs._api_outputs_to_library(self.me, i)
+            self.assertTrue(r["ok"], r)
+            self.assertIn("我的 WebUI", r["text"])
+            self.assertEqual((self.root/sub/"a.safetensors").read_bytes(), b"x")
+        self.assertFalse(gone.exists())
 
     def test_checkpoint_is_not_a_lora(self):
         self.put("r/a.safetensors", b"x")

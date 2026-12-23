@@ -256,7 +256,7 @@
           ${old?"":act("settings","高级选项")+act("versions","版本管理…")}</div>
         ${old?'<div class="hint">此镜像与指定的 WWY 训练器不同，未开放启动。</div>':`<div class="action-row x-shortcuts">
           ${act("outputs","输出管理")}${act("models","模型管理")}${act("civitai","模型下载")}
-          ${k==="trainer"?"":act("extensions","插件管理")}${running?act("inspect","检测环境"):""}${act("sync-folder","同步文件夹…")}${running?`<span class="x-pages">${act("xgcos","仙宫云 OS")}${act("jupyter","Jupyter")}</span>`:""}</div>`}
+          ${k==="trainer"?"":act("extensions","插件管理")}${running?act("inspect","检测环境"):""}${act("sync-folder","同步文件夹…")}${running&&k==="comfy"?act("bridge-install","安装桥接插件…"):""}${running?`<span class="x-pages">${act("xgcos","仙宫云 OS")}${act("jupyter","Jupyter")}</span>`:""}</div>`}
       </article>`;
     }).join("")||'<div class="hint">账号暂时没有实例，可以从下面的镜像创建。</div>';
     library();
@@ -295,6 +295,27 @@
     if(!i)return;
     const r=await App.api.cloud_request("instance_page",{iid:i.id,page}).catch(()=>null);
     if(!r?.ok)fail(r?.error||"没能打开页面，请稍后重试");
+  }
+  // 桥接插件：自动找到云端的 custom_nodes 装好并重启；装不进去的再给压缩包自己装
+  async function bridgeInstall(i){
+    const on=isOn(i)&&(!kindOf(i)||kindOf(i)==="comfy");
+    const answer=await App.modal("安装桥接插件"+(on?" · "+title(i):""),`<div class="x-edit-fields"><div>别的作者的 ComfyUI 镜像，模型、输出、端口的位置都不一样。装上这个插件，启动器就能自动认出来；仙宫云的 SSH 入口断掉时，也能改从网页地址连进去。</div>
+      <div class="hint">${on?"自动安装：启动器自己找到云端的 custom_nodes 放进去，再重启一次 ComfyUI。正在跑图的话不会重启。":"在启动器里打开 ComfyUI 实例时会自动装好。要给已经开着的实例装，请先在左上角选中它。"}</div></div>`,
+      [...(on?[{id:"auto",label:"自动安装",kind:"primary"}]:[]),{id:"zip",label:"下载压缩包，自己装",...(on?{}:{kind:"primary"})},{id:"cancel",label:"取消"}]);
+    if(answer==="zip")return call("bridge_zip");
+    if(answer!=="auto")return;
+    let r=await call("bridge_install",{iid:i.id});
+    if(r?.choices?.length){
+      const pick=await App.modal("选择正在用的 ComfyUI",`<div class="hint">这台实例里有几个 ComfyUI，分不清哪个在用。选好以后会记住。</div>`,
+        [...r.choices.slice(0,6).map((path,n)=>({id:"r"+n,label:path})),{id:"cancel",label:"取消"}]);
+      if(!/^r\d$/.test(pick||""))return;
+      r=await call("bridge_install",{iid:i.id,root:r.choices[+pick.slice(1)]});
+    }
+    if(!r?.ok||r.choices||r.warning)return;
+    if(r.busy)return App.toast("插件已装好。云端正在跑图，跑完后点「重启应用」生效","ok",6000);
+    if(r.can_restart)return call("restart_app",{iid:i.id});
+    if(r.ready)return call("open",{iid:i.id});
+    App.toast("插件已装好。这台认不出启动命令，请把实例停止再启动","ok",8000);
   }
   async function setSyncFolder(i,folder){
     const r=await App.api.cloud_request("sync_folder",{iid:i.id,folder}).catch(()=>null);
@@ -530,7 +551,7 @@
     el("open").className="btn btn-primary btn-lg";el("release").className="btn btn-lg";
     el("wait-place").append(el("boot-gpu-label"),el("wait-label"),oldCard.querySelector(".x-usage"));
     mount(page("instances"),`<div class="x-only x-area" id="x-workspace">
-      <div class="action-row" id="x-manager-actions"><button class="btn btn-primary" id="x-add">部署新的实例…</button><button class="btn" id="x-edit-instance">高级选项</button><button class="btn" id="x-bridge-zip" title="别的作者的 ComfyUI 镜像，目录和端口都不一样；装上这个插件启动器就能认出来">下载桥接插件…</button></div>
+      <div class="action-row" id="x-manager-actions"><button class="btn btn-primary" id="x-add">部署新的实例…</button><button class="btn" id="x-edit-instance">高级选项</button><button class="btn" id="x-bridge-zip" title="别的作者的 ComfyUI 镜像，目录和端口都不一样；装上这个插件启动器就能认出来">安装桥接插件…</button></div>
       <div class="hint" id="x-inventory-warning" hidden></div><div class="x-refresh-row"><div class="card-title">已有实例<span class="card-title-hint" id="x-counts"></span></div>
       <div id="x-refresh-controls" class="x-refresh-controls">
         <label class="chk-row"><input type="checkbox" id="x-auto-refresh" checked><i></i><span>每 30 秒自动刷新</span></label>
@@ -550,10 +571,7 @@
       </section>
     </div>`);
     on("bookmark",addBookmark);
-    on("bridge-zip",async()=>{
-      if(!await App.confirm("下载桥接插件","用别的作者的 ComfyUI 镜像时，模型、输出、端口的位置都不一样。装上这个插件，启动器就能自动认出来；仙宫云的 SSH 入口断掉时，也能改从网页地址连进去。\n\n1. 点实例的「Jupyter」，把压缩包放进 ComfyUI 的 custom_nodes 文件夹并解压\n2. 重启云端的 ComfyUI\n3. 回到启动器，点这台实例的「打开」\n\n会存到「下载」文件夹，里面有一份详细的使用方法。","下载并打开文件夹"))return;
-      call("bridge_zip");
-    });
+    on("bridge-zip",()=>bridgeInstall(current()));
     el("image-query").oninput=library;change("image-filter",library);
     on("from-library",()=>el("local-models").click());
     on("upload-more",()=>go("data"));
@@ -626,6 +644,7 @@
       if(act==="trainer")return prep("trainer","community",trainer);
       if(act==="sync-folder")return syncFolder(i);
       if(["xgcos","jupyter"].includes(act))return openPage(i,act);
+      if(act==="bridge-install")return bridgeInstall(i);
       if(target!==iid())selectInstance(target,false);
       if(act==="models")return el("remote-models").click();
       if(["settings","versions","outputs","civitai","extensions"].includes(act))return goPage(act);
@@ -811,7 +830,7 @@
     try{
       const i=target();
       if(op!=="alias"&&key&&key!=="deploy"&&isOn(i)&&!kindOf(i)&&
-          !["refresh","release","open","save_options","detect_kind","browser","log"].includes(op)){
+          !["refresh","release","open","save_options","detect_kind","browser","log","bridge_install"].includes(op)){
         const identified=await request("detect_kind",{...(key===iid()?opts():params),flags:[]});
         if(!identified?.ok||!identified.profile)throw Error(identified?.error||"请先在高级选项识别应用");
         i.profile=identified.profile;
@@ -1146,11 +1165,22 @@
       return panel.animate([{transform:"none"},{transform:"translateX(102%)"}],{duration:320,delay:280,easing:ease,fill:"forwards"}).finished;
     }).then(done,done);
   }
-  /* 恢复上次记住的登录：只做一次。切进仙宫云模式时做；在本地模式下点「发送到仙宫云」也先做这一步，不用先切过去 */
-  let restoring=null;
+  /* 恢复上次记住的登录：成功一次就不再做。切进仙宫云模式时做；在本地模式下点「发送到仙宫云」也先做这一步，不用先切过去 */
+  let restoring=null, restoreEpoch=0;
   function restore(){
-    if(!tried){tried=true;restoring=call("login",{restore:true}).catch(()=>null);}
+    if(!tried){tried=true;restoring=relogin();}
     return restoring||Promise.resolve();
+  }
+  // 仙宫云接口偶尔会断一下：多试两次；还不行就下次切进来再试，不用重启启动器
+  async function relogin(){
+    const epoch=restoreEpoch;
+    for(let n=1;n<=3;n++){
+      const r=await call("login",{restore:true},n<3);
+      if(epoch!==restoreEpoch||r?.ok)return;      // 没存过登录信息也算办完了
+      if(n<3)await new Promise(done=>setTimeout(done,3000*n));
+      if(epoch!==restoreEpoch||online)return;     // 等的时候用户自己登录了，或者关掉了仙宫云
+    }
+    tried=false;
   }
   function mode(on){
     on=on&&lab;   // 过场动画播到一半时在实验室关掉了：别再切进去
@@ -1191,7 +1221,7 @@
       return;
     }
     if(enabled)mode(false);
-    tried=false;restoring=null;++refreshEpoch;
+    tried=false;restoring=null;++restoreEpoch;++refreshEpoch;
     queue.clear();el("queue-panel").hidden=true;renderQueue();
     render({login:false,items:[],images:[]});
   }
