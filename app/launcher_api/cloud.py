@@ -38,7 +38,7 @@ _OPS = frozenset("""
     model_detail model_words model_hash plugins plugin_move bridge plugin list pull upload catalog
     website sync_preference browser_target background_sync sync_stop perf perf_stop status cancel
     config_get config_update tuning relay_method relay_test images sync_state
-    sync_folder instance_page select_instance mirror_refresh mirror_switch balance bridge_zip
+    sync_folder instance_page select_instance mirror_refresh mirror_switch balance bridge_zip bridge_install
 """.split()) | cq.OPS
 
 
@@ -619,17 +619,15 @@ class Session:
             caption = {"booting":"开机中", "starting":"启动中", "deploying":"部署中",
                        "creating":"创建中", "replacing_image":"更换镜像中"}.get(state,"等待开机")
             pct = info.get("progress")
-            suffix = f" · {pct}%" if pct and str(pct) != "0" else ""
+            suffix = f" · {int(float(pct))}%" if re.fullmatch(r"\d+(\.\d+)?", str(pct)) and float(pct) >= 1 else ""
             self.report(f"实例 {iid[-5:]} · {caption}{suffix}")
             self.wait(6)
         else:
             raise CloudError("实例启动超时，请刷新核对，避免重复部署")
         if profile.get("image") and info.get("image_id") and info["image_id"] != profile["image"]:
             raise CloudError("镜像 ID 与部署请求不符，未执行远程操作")
-        # 实例显示「运行中」以后 SSH 有时要好几分钟才通（实测 1～8 分钟，镜像里的应用往往先起来）。
-        # 最多等 SSH_WAIT 秒；等了一阵还没通，先把镜像服务的网页打开让用户先用，SSH 通了再接上文件联动。
-        started = time.monotonic()
-        opened = False
+        # 「运行中」以后 SSH 有时要 1～8 分钟才通。先打开网页给用户用，ComfyUI 同时试着经 Jupyter 装桥接插件接上
+        started, opened, early = time.monotonic(), False, cloud_bridge.Early()
         url = info.get("web_url") or ""
         host = urlsplit(url).hostname or ""
         web_ok = kind != "webui" and url.startswith("https://") and host.endswith((".x-gpu.com", ".xiangongyun.com"))
@@ -647,21 +645,20 @@ class Session:
                 if web_ok and foreground and not opened and waited >= SSH_OPEN_WEB_AFTER:
                     opened = True
                     self.owner.open_url(url)
-                if waited >= SSH_WAIT:
+                if early.attempt(self, dict(info, id=iid), profile, waited):
+                    continue
+                if waited >= SSH_WAIT or early.shut(info, waited):
                     if web_ok:
                         if foreground and not opened:
                             self.owner.open_url(url)
                         return dict(connected=False, app_ready=None, launched=False,
                                     cmd_args=cc.preview(profile), restart_needed=bool(profile.get("config")),
-                                    message=("SSH 等了 %d 分钟还没通，已打开镜像服务地址，文件联动暂不可用；"
-                                             "稍后选中这个实例点「连接」再试" % (SSH_WAIT // 60)))
-                    raise CloudError("SSH 等了 %d 分钟还没连上，请检查实例的密码登录与 SSH 地址" % (SSH_WAIT // 60)) from None
+                                    message=early.gave_up(info, waited))
+                    raise CloudError(early.gave_up(info, waited, "")) from None
                 self.report("实例 %s · 等 SSH 就绪（刚开机的实例有时要几分钟）· 已等 %d 秒%s" % (
                     iid[-5:], waited, "，已先打开网页" if opened else ""))
                 self.wait(8)
-                info = self.links.info(iid, fresh=True)
-                if info["status"] != "running":
-                    raise CloudError("实例未运行") from None
+                info = early.refresh(self.links, iid, info)
                 if profile.get("image") and info.get("image_id") and info["image_id"] != profile["image"]:
                     raise CloudError("镜像 ID 与部署请求不符，未执行远程操作")
         c = self.active
@@ -748,6 +745,7 @@ class Session:
                     note = " · 已适配插件，重启云端应用后生效"
             except Exception:
                 ai, warning = False, "插件适配失败，请核对插件版本"
+        note += cloud_bridge.quiet(self, c, profile, restarting)
         if restarting and kind == "comfy" and getattr(c, "_wwy_web", False) is True:
             task.restart_phase = "launching"
             c, meta, warning = cloud_bridge.restart(self, iid, info, c, profile, meta, again)
@@ -776,7 +774,7 @@ class Session:
                 # A start.d process seen here or by the worker may die before
                 # readiness. Only a child actually spawned by us uses our attempt.
                 if not meta["root"]:
-                    raise CloudError("未识别应用目录。别的作者的镜像请装桥接插件（实例管理 → 下载桥接插件），或在高级选项指定目录、端口")
+                    raise CloudError("未识别应用目录。别的作者的镜像请装桥接插件（实例管理 → 安装桥接插件），或在高级选项指定目录、端口")
                 if bridge_pending:
                     cf.bridge(c, APP_DIR, meta["root"], kind)
                     bridge_pending = False
@@ -880,7 +878,7 @@ class Session:
         for attempt in range(2):
             try:
                 result = self._execute(op, req, fresh)
-                if op in ("save_options","detect_kind","plugin","plugin_move","install_addon","bridge",
+                if op in ("save_options","detect_kind","plugin","plugin_move","install_addon","bridge","bridge_install",
                           "open","restart_app","config_update"):
                     self.links.invalidate(iid)
                 return result
@@ -1114,6 +1112,8 @@ class Session:
                 self.bindings[iid] = profile
                 self.save()
             return dict(profile=profile)
+        if op == "bridge_install":
+            return cloud_bridge.button(self, dict(info, id=iid), req)
         profile = self.profile(info, req)
         kind = profile["kind"]
         if op == "ai_preference":

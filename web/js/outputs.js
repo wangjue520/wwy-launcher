@@ -494,7 +494,7 @@
     const box = document.createElement("div");
     box.id = "out-runs";
     const from = runs[0]?.dir.replace(/[\\/][^\\/]*$/, "") || "";
-    box.innerHTML = (runs.length ? `<div class="or-tip">训练结果先同步到 <b>${App.esc(from)}</b>，挑满意的点「放进模型库」，会复制一份到 <b>${App.esc(runPath || "启动器旁边新建的模型库")}</b></div>` : "") + runs.map((r, k) => `<section class="or-run">
+    box.innerHTML = (runs.length ? `<div class="or-tip">训练结果先同步到 <b>${App.esc(from)}</b>，挑满意的点「放进模型库」，会复制一份到 <b>${App.esc(runPath || "当前的 WebUI / ComfyUI（本机还没有，请先在环境部署装一个）")}</b></div>` : "") + runs.map((r, k) => `<section class="or-run">
         <header><b>${App.esc(r.name)}</b><span>${r.loras.length} 个 LoRA · ${r.loras.length ? new Set(r.loras.flatMap((l) => l.images).concat(r.others)).size : r.others.length} 张测试图</span><span>${App.esc(r.time_text)}</span>
           <button class="btn btn-xs" data-open-run="${k}" data-local-only>打开文件夹</button></header>
         ${r.loras.length ? `<div class="or-cards">${r.loras.map(card).join("")}</div>` : ""}
@@ -522,7 +522,6 @@
     try { r = await App.api.outputs_to_library(id); } catch (e) { r = { ok: false, error: e.message }; }
     if (!r?.ok) { btn.disabled = false; btn.textContent = old; App.toast(r?.error || "复制失败", "error", 6000); return; }
     btn.textContent = "已在模型库"; btn.classList.remove("btn-accent");
-    if (!runPath) scheduleQuery(0);      // 刚新建了模型库：顶上那行换成真实位置
     runs.forEach((x) => x.loras.forEach((lo) => { if (lo.id === id) lo.in_library = true; }));
     App.toast((App.remote ? "主机上：" : "") + r.text + (r.existed ? "" : "，WebUI / ComfyUI 里刷新一下模型列表就能选"), "ok", 5000);
   }

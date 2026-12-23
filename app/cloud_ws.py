@@ -92,7 +92,9 @@ def dial(info):
         return None
 
 
-def open_ws(host, path, port=443, tls=True, timeout=12):
+def upgrade(host, path, port=443, tls=True, timeout=12, headers=None):
+    """连上并完成 WebSocket 握手 → (socket, 已经多收到的字节)"""
+    extra = "".join("%s: %s\r\n" % row for row in (headers or {}).items())
     sock = socket.create_connection((host, port), timeout=timeout)
     try:
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -100,8 +102,8 @@ def open_ws(host, path, port=443, tls=True, timeout=12):
             sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
         key = base64.b64encode(os.urandom(16))
         sock.sendall(("GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-                      "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n"
-                      % (path, host, key.decode())).encode())
+                      "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n%s\r\n"
+                      % (path, host, key.decode(), extra)).encode())
         head = b""
         while b"\r\n\r\n" not in head:
             data = sock.recv(4096)
@@ -114,6 +116,15 @@ def open_ws(host, path, port=443, tls=True, timeout=12):
         want = base64.b64encode(hashlib.sha1(key + _GUID).digest()).decode()
         if lines[0].split(" ")[1:2] != ["101"] or fields.get("sec-websocket-accept") != want:
             raise ConnectionError("网页通道没有打开")
+        return sock, rest
+    except Exception:
+        sock.close()
+        raise
+
+
+def open_ws(host, path, port=443, tls=True, timeout=12):
+    sock, rest = upgrade(host, path, port, tls, timeout)
+    try:
         near, far = socket.socketpair()
     except Exception:
         sock.close()

@@ -141,7 +141,7 @@ def connect(info, pins, save):
                 raise
             first = exc
     raise Unreachable(("平台的 SSH 入口现在连不上" if direct else "这个镜像没有开放 SSH 入口")
-                      + "。ComfyUI 镜像可以装桥接插件改走网页通道（实例管理 → 下载桥接插件）"
+                      + "。ComfyUI 镜像可以装桥接插件改走网页通道（实例管理 → 安装桥接插件）"
                       + ("，或者过几分钟再试" if direct else "")) from first
 
 
