@@ -28,6 +28,7 @@ import cloud_transport as ct
 from cloud_transport import CloudError, page_url
 import lab_features
 from launcher_api.common import APP_DIR
+from launcher_api.trainer import cloud_output_folder
 
 _LOCK = threading.Lock()
 _OPS = frozenset("""
@@ -77,6 +78,7 @@ class Session:
         self.images = []
         self.bindings = {}
         self.known = {}
+        self.known_complete = False     # 读到过完整的实例列表（没登录、接口只给了一部分时是 False）
         self.labels, self.favorites = {}, {}
         self.image_kinds = {}   # 镜像 ID -> 应用类型：没起名的镜像靠名字认不出，部署 / 识别过一次就记下来
         self.pins = {}
@@ -270,6 +272,7 @@ class Session:
             self.browser_target = None
             self.ai_instances.clear()
             self.known.clear()
+            self.known_complete = False
             self.api, self.hf, self.current, self.oss = None, "", "", {}
             self.relay_method = "auto"
             self.pins, self.bindings, self.images = {}, {}, []
@@ -357,6 +360,10 @@ class Session:
                     item.update(connected=False, app_ready=None, ai_connected=False)
         with self._lock:
             result["current"] = self.current
+        if self.home == Path(APP_DIR)/"launcher_data"/"cloud":
+            with suppress(Exception):       # 趁实例还在，把名字和类型记到本机；销毁以后输出管理里还认得出来
+                from launcher_api import outputs as api_outputs
+                api_outputs._cloud_instances(self.owner)
         return result
 
     def _inventory(self, data, image_data, warning):
@@ -385,6 +392,8 @@ class Session:
                 item["profile"] = {"kind": "trainer"}
             if not item["profile"] and i.get("image_id") == BASE and i.get("name") == "WWY-webui":
                 item["profile"] = {"kind": "webui", "bootstrap":True}
+            if (item["profile"].get("kind") or item["hint"]) == "trainer":
+                item["sync_default"] = str(cloud_output_folder(self.owner))
             known[iid] = item
             tunnel = self.tunnels.get(iid)
             item["connected"] = i["status"] == "running" and ct.connected(tunnel)
@@ -399,6 +408,7 @@ class Session:
             item["ai_connected"] = bool(item["connected"] and getattr(tunnel, "ai", None))
             items.append(item)
         self.known = {iid: dict(row) for iid, row in known.items()}
+        self.known_complete = str(data.get("total", len(items))) == str(len(items))
         for result, rows, name in ((data, items, "实例"), (image_data or {}, self.images, "私有镜像")):
             total = result.get("total")
             if str(total).isdigit() and int(total) != len(rows):
@@ -1196,10 +1206,10 @@ class Session:
                          connections=req.get("connections", cf.LANES))
         if op == "sync_outputs":
             dest = self.home / "outputs" / iid
+            target = cloud_folders.target(self.home, iid, kind, lambda: cloud_output_folder(self.owner))
             if task.op == "watch":
-                return files.watch_outputs(dest, req["offset"], cloud_folders.chosen(self.home, iid))
-            return files.sync_outputs(dest, offset=max(0, int(req.get("offset", 0))),
-                                      target=cloud_folders.chosen(self.home, iid))
+                return files.watch_outputs(dest, req["offset"], target)
+            return files.sync_outputs(dest, offset=max(0, int(req.get("offset", 0))), target=target)
         if op == "install_addon":
             return files.addon(req["path"], req["addon"])
         if op == "model_index":

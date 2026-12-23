@@ -36,6 +36,9 @@
   let currentScope="",queryVersion=0;
   const scope=()=>"";   // 本地和仙宫云不再分开：侧边「实例」列表按来源筛
   let instances=[], syncStates={};
+  let runs=[], runTarget="", runPath="", runsOn=false, runSig="", instHtml="";   // 训练器来源：按「一次训练 → 每一轮」排
+  const curInst=()=>instances.find((i)=>String(i.id)===String(filters.iid));
+  const isTrainer=()=>!!curInst()?.trainer;
   function currentFilters() {
     const f = Object.assign({}, filters);
     if(scope())f.iid=scope();
@@ -56,9 +59,14 @@
 
   async function runQuery() {
     const f = currentFilters(),v=++queryVersion;
+    const wantRuns = isTrainer() && !f.kind;
     try {
-      const [r, fc] = await Promise.all([App.api.outputs_query(f), App.api.outputs_facets(f)]);
+      const [r, fc, rr] = await Promise.all([App.api.outputs_query(f), App.api.outputs_facets(f),
+        wantRuns ? App.api.outputs_runs(f) : null]);
       if(v!==queryVersion)return;
+      runsOn = !!(rr && rr.ok && rr.runs.length);
+      runs = runsOn ? rr.runs : [];
+      runTarget = rr?.target || ""; runPath = rr?.target_path || "";
       ids = (r && r.ids) || [];
       kinds = (r && r.kinds) || "";
       missing = new Set((r && r.missing) || []);
@@ -70,7 +78,7 @@
       renderFacets(fc || {});
       layout(true);
       const kindTxt = fc && fc.kinds ? Object.entries(fc.kinds).map(([k, n]) =>
-        `${{ image: "图片", video: "视频", other: "其他" }[k] || k} ${n}`).join(" · ") : "";
+        `${{ image: isTrainer() ? "测试图" : "图片", video: "视频", model: isTrainer() ? "LoRA" : "模型", other: "其他" }[k] || k} ${n}`).join(" · ") : "";
       $("#out-count").textContent = `${ids.length} 个文件` + (kindTxt ? `（${kindTxt}）` : "");
       showEmpty();
     } catch (e) { App.toast("查询失败：" + e.message, "error"); }
@@ -138,21 +146,92 @@
     $("#of-inst-group").hidden = instances.length < 2;
     const cur = String(filters.iid || "");
     const total = instances.reduce((n, i) => n + (Number(i.count) || 0), 0);
+    const removed = instances.filter((i) => i.hidden).length, gone = instances.filter((i) => i.gone && !i.hidden).length;
+    const shortName = (i) => String(i.name).replace(/^仙宫云 · /, ""), twins = new Map();   // 重名的实例加上 ID 尾号，不然分不清
+    instances.forEach((i) => { if (i.cloud && !i.hidden) twins.set(shortName(i), (twins.get(shortName(i)) || 0) + 1); });
     const row = (i) => {
-      const cloud = i.cloud || String(i.id).startsWith("xgc:"), s = cloud ? syncStates[String(i.id).slice(4)] : null;
-      const tip = [i.name, cloud ? (s?.text || (i.running ? "运行中 · 自动同步" : "未运行 · 显示已同步的输出")) : (i.running ? "运行中" : "")].filter(Boolean).join("\n");
-      return `<button class="col-item of-inst${cur === String(i.id) ? " on" : ""}" data-iid="${App.esc(i.id)}" title="${App.esc(tip)}">
-        <i class="of-dot" data-state="${s?.state === "syncing" ? "sync" : s?.state === "error" ? "bad" : i.running ? "on" : ""}"></i><span>${App.esc(String(i.name).replace(/^仙宫云 · /, ""))}</span><em>${i.count ?? ""}</em></button>`;
+      if (i.hidden) return "";
+      const cloud = i.cloud || String(i.id).startsWith("xgc:");
+      return `<button class="col-item of-inst${i.gone ? " gone" : ""}${cur === String(i.id) ? " on" : ""}" data-iid="${App.esc(i.id)}">
+        <i class="of-dot"></i><span>${App.esc(shortName(i) + (cloud && twins.get(shortName(i)) > 1 ? " · " + String(i.id).slice(-5) : ""))}</span><em>${i.count ?? ""}</em>${cloud && i.running ? "" : `<span class="col-ops"><i data-remove="${App.esc(i.id)}" role="button" title="从列表里移除（可以恢复）">✕</i></span>`}</button>`;
     };
-    const local = instances.filter((i) => !(i.cloud || String(i.id).startsWith("xgc:"))), clouds = instances.filter((i) => i.cloud || String(i.id).startsWith("xgc:"));
-    box.innerHTML = `<button class="col-item${cur ? "" : " on"}" data-iid=""><svg class="btn-icon"><use href="#i-grid"/></svg><span>全部实例</span><em>${total || ""}</em></button>` +
+    const shown = instances.filter((i) => !i.hidden);
+    const local = shown.filter((i) => !(i.cloud || String(i.id).startsWith("xgc:"))), clouds = shown.filter((i) => i.cloud || String(i.id).startsWith("xgc:"));
+    const html = `<button class="col-item${cur ? "" : " on"}" data-iid=""><svg class="btn-icon"><use href="#i-grid"/></svg><span>全部实例</span><em>${total || ""}</em></button>` +
       (local.length ? `<div class="of-inst-head">本机</div>` + local.map(row).join("") : "") +
-      (clouds.length ? `<div class="of-inst-head">仙宫云</div>` + clouds.map(row).join("") : "");
+      (clouds.length ? `<div class="of-inst-head">仙宫云</div>` + clouds.map(row).join("") : "") +
+      (gone > 1 ? `<button class="col-item of-restore" data-remove-gone title="只从列表里去掉，同步到本机的文件都留着"><span>移除 ${gone} 个已销毁的实例</span></button>` : "") +
+      (removed ? `<button class="col-item of-restore" data-restore><span>已移除 ${removed} 个，点这里恢复</span></button>` : "");
+    trainerFilters();
     const syncing = Object.values(syncStates).filter((s) => s.state === "syncing").length;
     $("#of-sync-note").textContent = syncing ? "同步中 " + syncing + " 台" : "";
-    box.querySelectorAll("[data-iid]").forEach((el) => el.addEventListener("click", () => {
-      filters.iid = el.dataset.iid; renderInstances(); scheduleQuery(0);
+    // 同步状态隔几秒就变一次：只改小圆点和提示，不重画整行，不然刚按下鼠标那一行被换掉，这次点击就丢了
+    const live = () => shown.forEach((i) => {
+      const el = box.querySelector(`[data-iid="${CSS.escape(String(i.id))}"]`), cloud = i.cloud || String(i.id).startsWith("xgc:");
+      if (!el) return;
+      const s = cloud ? syncStates[String(i.id).slice(4)] : null;
+      el.querySelector(".of-dot").dataset.state = s?.state === "syncing" ? "sync" : s?.state === "error" ? "bad" : i.running ? "on" : "";
+      el.title = [i.name, cloud ? (i.gone ? "实例已不在账号里 · 显示已同步的输出" : s?.text || (i.running ? "运行中 · 自动同步" : "未运行 · 显示已同步的输出")) : (i.running ? "运行中" : "")].filter(Boolean).join("\n");
+    });
+    if (html === instHtml) { live(); return; }
+    instHtml = html; box.innerHTML = html; live();
+    box.querySelectorAll("[data-iid]").forEach((el) => el.addEventListener("click", (e) => {
+      const x = e.target.closest("[data-remove]");
+      if (x) { e.stopPropagation(); removeSource(x.dataset.remove); return; }
+      const was = isTrainer();
+      filters.iid = el.dataset.iid;
+      // 训练器和出图实例的「类型」不一样，换过去时别带着对方没有的类型
+      if (was !== isTrainer()) { setKind(""); clearMetaFilters(); }
+      renderInstances(); scheduleQuery(0);
     }));
+    box.querySelector("[data-remove-gone]")?.addEventListener("click", async () => {
+      const r = await App.api.outputs_source_remove_gone();
+      if (!r?.ok) { App.toast(r?.error || "移除失败", "error"); return; }
+      if (curInst()?.gone) { filters.iid = ""; setKind(""); }
+      await reloadInstances(); scheduleQuery(0);
+    });
+    box.querySelector("[data-restore]")?.addEventListener("click", async () => {
+      const r = await App.api.outputs_source_restore();
+      if (r?.ok) reloadInstances(); else App.toast(r?.error || "恢复失败", "error");
+    });
+  }
+  function setKind(k) {
+    filters.kind = k;
+    $$("#of-kind .chip").forEach((x) => x.classList.toggle("on", x.dataset.kind === k));
+  }
+  function clearMetaFilters() {
+    Object.assign(filters, { chars: [], tags: [], lora: "", model: "" });
+    renderTagChips();
+  }
+  /* 训练器来源只有 LoRA 和测试图：类型换成这两个，角色 / LoRA / 模型 / tag 这些出图筛选收起来 */
+  function trainerFilters() {
+    const t = isTrainer(), any = t || instances.some((i) => i.trainer);
+    $("#page-outputs").classList.toggle("of-trainer", t);
+    $$("#of-kind .chip").forEach((b) => {
+      const k = b.dataset.kind;
+      if (k === "image") b.textContent = t ? "测试图" : "图片";
+      if (k === "model") b.textContent = t ? "LoRA" : "模型";
+      b.hidden = k === "model" ? !any : t && (k === "video" || k === "other");
+    });
+  }
+  async function removeSource(iid) {
+    const i = instances.find((x) => String(x.id) === String(iid)); if (!i) return;
+    const cloud = !!i.cloud, n = App.remote ? 0 : Number(i.count) || 0;   // 控制远程主机时文件在主机上，不在这里删
+    let trash = false;
+    const v = await App.modal("从列表里移除", `<p>移除「${App.esc(String(i.name).replace(/^仙宫云 · /, ""))}」？只是不在左侧显示，实例和文件都不动，之后可以恢复。</p>` +
+      (cloud && n ? `<label class="chk-row"><input type="checkbox" id="of-rm-trash"><i></i><span>同时把同步到本机的 ${n} 个文件放进回收站</span></label>` : ""),
+    [{ id: "ok", label: "移除", kind: "primary" }, { id: "cancel", label: "取消" }],
+    { onClose(body) { trash = !!body.querySelector("#of-rm-trash")?.checked; } });
+    if (v !== "ok") return;
+    let r;
+    try { r = await App.api.outputs_source_remove(iid, trash); } catch (e) { r = { ok: false, error: e.message }; }
+    if (!r?.ok) { App.toast(r?.error || "移除失败", "error", 5000); return; }
+    if (String(filters.iid) === String(iid)) { filters.iid = ""; setKind(""); }
+    if (trash) App.toast(`已移除，${r.deleted} 个文件进了回收站` + (r.kept ? `，${r.kept} 个和同步记录对不上，没有动` : "") +
+      (r.failed?.length ? `，${r.failed.length} 个删除失败（可能被占用）` : ""), r.failed?.length ? "error" : "ok", 6000);
+    if (trash) { closeDetail(); setSelectMode(false); reloadCollections(); }
+    await reloadInstances();
+    scheduleQuery(0);
   }
   async function reloadInstances() {
     try { const r = await App.api.outputs_info(); if (r?.ok) { instances = r.instances || []; renderInstances(); } } catch (e) {}
@@ -346,6 +425,9 @@
   }
 
   function layout(reset) {
+    $("#out-grid").classList.toggle("runs", runsOn);
+    if (runsOn) { renderRuns(reset); return; }
+    if ($("#out-runs")) { $("#out-runs").remove(); reset = true; }
     if (shelfOn()) { shelfLayout(reset); return; }
     if (shelfWas) { reset = true; shelfWas = false; clearShelf(); cs = CELL; }
     const wrap = $("#out-scroll");
@@ -361,6 +443,7 @@
   }
 
   function renderVisible() {
+    if (runsOn) return;
     if (shelfOn()) { shelfRender(); return; }
     const wrap = $("#out-scroll");
     const grid = $("#out-grid");
@@ -386,8 +469,66 @@
     cellPool.forEach((el, i) => { if (!want.has(i)) { el.remove(); cellPool.delete(i); } });
   }
 
+  /* ---------- 训练器视图：一次训练一组，每一轮一张卡（这一轮的测试图 + LoRA），挑中哪个就把哪个放进模型库 ---------- */
+  const loraLabel = (lo) => (lo.by === "final" ? "成品" : lo.by === "step" ? `第 ${lo.n} 步` : `第 ${lo.n} 轮`) + (lo.comfy ? " · ComfyUI 版" : "");
+  function renderRuns(reset) {
+    const grid = $("#out-grid"), wrap = $("#out-scroll");
+    syncShelfBtn();
+    // 自动同步隔几秒就查一次：内容没变就不重画（几百张卡重建一遍会闪、会卡）
+    const sig = JSON.stringify([ids, vers, runs, runPath]);
+    if ($("#out-runs") && (!reset || sig === runSig)) return;
+    runSig = sig;
+    const top = wrap.scrollTop, had = $("#out-runs");
+    clearShelf(); shelfWas = false; had?.remove();
+    grid.style.height = "";
+    const at = new Map(ids.map((id, i) => [id, i]));
+    const pic = (id, cls) => at.has(id) ? `<button class="oc ${cls}" data-i="${at.get(id)}" title="${App.esc(names[at.get(id)] || "")}"><img alt="" loading="lazy" draggable="false">${kinds[at.get(id)] === "v" ? '<span class="oc-badge">▶</span>' : ""}<span class="oc-check"></span></button>` : "";
+    const rest = (n) => n > 0 ? `<button class="chip" data-all>还有 ${n} 张，看全部</button>` : "";
+    const card = (lo) => `<article class="or-card${lo.by === "final" ? " final" : ""}">
+        ${pic(lo.images[0], "or-main") || '<div class="or-main or-none">没有测试图</div>'}
+        ${lo.images.length > 1 ? `<div class="or-more">${lo.images.slice(1, 9).map((id) => pic(id, "or-th")).join("")}${rest(lo.images.length - 9)}</div>` : ""}
+        <div class="or-row"><b>${loraLabel(lo)}</b><em>${App.esc(lo.size_text)}</em></div>
+        <div class="or-name" title="${App.esc(lo.name)}">${App.esc(lo.name)}</div>
+        <button class="btn btn-xs${lo.in_library ? "" : " btn-accent"}" data-lib="${lo.id}"${lo.in_library ? " disabled" : ""}>${lo.in_library ? "已在模型库" : "放进模型库"}</button>
+      </article>`;
+    const box = document.createElement("div");
+    box.id = "out-runs";
+    const from = runs[0]?.dir.replace(/[\\/][^\\/]*$/, "") || "";
+    box.innerHTML = (runs.length ? `<div class="or-tip">训练结果先同步到 <b>${App.esc(from)}</b>，挑满意的点「放进模型库」，会复制一份到 <b>${App.esc(runPath || "启动器旁边新建的模型库")}</b></div>` : "") + runs.map((r, k) => `<section class="or-run">
+        <header><b>${App.esc(r.name)}</b><span>${r.loras.length} 个 LoRA · ${r.loras.length ? new Set(r.loras.flatMap((l) => l.images).concat(r.others)).size : r.others.length} 张测试图</span><span>${App.esc(r.time_text)}</span>
+          <button class="btn btn-xs" data-open-run="${k}" data-local-only>打开文件夹</button></header>
+        ${r.loras.length ? `<div class="or-cards">${r.loras.map(card).join("")}</div>` : ""}
+        ${r.others.length ? `<div class="or-sub">${r.loras.length ? "其他测试图（训练前，或这一轮没有保存 LoRA）" : "测试图"}</div><div class="or-more">${r.others.slice(0, 60).map((id) => pic(id, "or-th")).join("")}${rest(r.others.length - 60)}</div>` : ""}
+      </section>`).join("");
+    grid.appendChild(box);
+    box.querySelectorAll("[data-i]").forEach((el) => {
+      const i = Number(el.dataset.i), img = el.firstElementChild;
+      img.onerror = () => { img.onerror = null; makeThumb(ids[i], kinds[i] === "v" ? "video" : "image", img); };
+      img.src = thumbUrl(i);
+      el.classList.toggle("sel", selected.has(ids[i]));
+      if (!App.remote) { el.draggable = true; el.addEventListener("dragstart", (e) => dragOut(e, i)); }
+      el.addEventListener("click", (e) => onCellClick(i, e));
+    });
+    box.querySelectorAll("[data-lib]").forEach((b) => b.addEventListener("click", () => toLibrary(Number(b.dataset.lib), b)));
+    box.querySelectorAll("[data-all]").forEach((b) => b.addEventListener("click", () => { setKind("image"); scheduleQuery(0); }));
+    box.querySelectorAll("[data-open-run]").forEach((b) => b.addEventListener("click", () => App.api.reveal_in_explorer(runs[b.dataset.openRun].dir)));
+    wrap.scrollTop = had ? top : 0;
+  }
+  async function toLibrary(id, btn) {
+    btn.disabled = true;
+    const old = btn.textContent;
+    btn.textContent = "正在复制…";
+    let r;
+    try { r = await App.api.outputs_to_library(id); } catch (e) { r = { ok: false, error: e.message }; }
+    if (!r?.ok) { btn.disabled = false; btn.textContent = old; App.toast(r?.error || "复制失败", "error", 6000); return; }
+    btn.textContent = "已在模型库"; btn.classList.remove("btn-accent");
+    if (!runPath) scheduleQuery(0);      // 刚新建了模型库：顶上那行换成真实位置
+    runs.forEach((x) => x.loras.forEach((lo) => { if (lo.id === id) lo.in_library = true; }));
+    App.toast((App.remote ? "主机上：" : "") + r.text + (r.existed ? "" : "，WebUI / ComfyUI 里刷新一下模型列表就能选"), "ok", 5000);
+  }
+
   function makeCell(i) {
-    const id = ids[i], kind = { i: "image", v: "video", o: "other" }[kinds[i]] || "other";
+    const id = ids[i], kind = { i: "image", v: "video", m: "model", o: "other" }[kinds[i]] || "other";
     const el = document.createElement("div");
     el.className = "oc" + (selected.has(id) ? " sel" : "") + (missing.has(id) ? " missing" : "");
     el.dataset.i = i;
@@ -397,6 +538,8 @@
       '<span class="oc-check"></span>';
     if (kind === "other") {
       el.insertAdjacentHTML("afterbegin", '<div class="oc-other">FILE</div>');
+    } else if (kind === "model") {
+      el.insertAdjacentHTML("afterbegin", `<div class="oc-model"><b>${isTrainer() ? "LoRA" : "模型"}</b><span>${App.esc(names[i] || "")}</span></div>`);
     } else if (!missing.has(id)) {
       const img = document.createElement("img");
       img.loading = "lazy";
@@ -607,7 +750,7 @@
       right.insertBefore(b, right.firstChild);
     }
     if (!b) return;
-    b.hidden = !shelfOn();
+    b.hidden = !shelfOn() || runsOn;
     b.textContent = groups.length && groups.every((g) => g.open) ? "全部收起" : "全部平铺";
   }
 
@@ -681,12 +824,16 @@
     if (selectMode || e.ctrlKey || e.metaKey) {
       if (!selectMode) setSelectMode(true);
       if (selected.has(id)) selected.delete(id); else selected.add(id);
-      const el = cellPool.get(i);
-      if (el) el.classList.toggle("sel", selected.has(id));
+      markSel();
       updateSelBar();
       return;
     }
     openDetail(i);
+  }
+
+  // 同一张图在训练器视图里可能出现两次（普通版和 ComfyUI 版各一张卡），一起标
+  function markSel() {
+    $$("#out-grid .oc[data-i]").forEach((el) => el.classList.toggle("sel", selected.has(ids[Number(el.dataset.i)])));
   }
 
   function setSelectMode(v) {
@@ -696,7 +843,7 @@
     $("#page-outputs").classList.toggle("selecting", v);
     if (!v) {
       selected.clear();
-      cellPool.forEach((el) => el.classList.remove("sel"));
+      markSel();
     }
     updateSelBar();
   }
@@ -727,6 +874,10 @@
     else if (d.kind === "video") media.innerHTML = `<video src="${url("f", id)}" controls autoplay loop muted></video>`;
     else if (d.kind === "image") media.innerHTML = `<img src="${url("f", id)}" alt="">`;
     else media.innerHTML = `<div class="od-missing">${App.esc(d.name)}<br>这种文件不能在这里预览，点「打开」用系统程序打开</div>`;
+    const isModel = d.kind === "model";
+    $("#od-lib").hidden = !isModel || !d.exists;
+    $("#od-lib").disabled = false; $("#od-lib").textContent = "放进模型库"; $("#od-lib").classList.add("btn-accent");
+    ["#od-meta", "#od-caption", "#od-send-webui", "#od-send-comfy"].forEach((k) => { $(k).hidden = isModel; });
     const mediaImg = media.querySelector("img");
     if (mediaImg) {   // 点图片放大浏览；拖出去 = 复制一份原图
       mediaImg.title = App.remote ? "点击放大" : "点击放大；拖到桌面 / 文件夹 = 复制一份原图";
@@ -1170,6 +1321,7 @@
       if (!visible) return;
       const running = App.instances && App.instances.instances.some((i) => i.status && i.status.running);
       if (running && !scanning) scan();   // 有实例在出图时，每 20 秒收一次新图
+      if (Object.keys(syncStates).length) reloadInstances();
       autoTimer = 0;
       autoScanTick();
     }, 20000);
@@ -1206,8 +1358,7 @@
       $("#of-q").addEventListener("input", () => { filters.q = $("#of-q").value; scheduleQuery(350); });
       $("#of-time").addEventListener("change", () => { timeDays = $("#of-time").value; scheduleQuery(0); });
       $$("#of-kind .chip").forEach((b) => b.addEventListener("click", () => {
-        $$("#of-kind .chip").forEach((x) => x.classList.toggle("on", x === b));
-        filters.kind = b.dataset.kind; scheduleQuery(0);
+        setKind(b.dataset.kind); scheduleQuery(0);
       }));
       $("#of-lora").addEventListener("change", () => { filters.lora = $("#of-lora").value; scheduleQuery(0); });
       $("#of-model").addEventListener("change", () => { filters.model = $("#of-model").value; scheduleQuery(0); });
@@ -1269,9 +1420,10 @@
       $("#od-prev").addEventListener("click", () => { if (detailIdx > 0) openDetail(detailIdx - 1); });
       $("#od-next").addEventListener("click", () => { if (detailIdx < ids.length - 1) openDetail(detailIdx + 1); });
       const caption=document.createElement("button");
-      caption.className="btn btn-xs";caption.textContent="发送到反推";caption.dataset.localOnly="";
+      caption.id="od-caption";caption.className="btn btn-xs";caption.textContent="发送到反推";caption.dataset.localOnly="";
       $("#od-meta").after(caption);
       caption.onclick=()=>{if(!detail?.path)return;const path=detail.path;App.showPage("wd14");App.pages.wd14.onDropped([path]);};
+      $("#od-lib").addEventListener("click", (e) => detail && toLibrary(detail.id, e.currentTarget));
       $("#od-open").addEventListener("click", () => detail && App.api.outputs_open(detail.id));
       $("#od-reveal").addEventListener("click", () => detail && App.api.outputs_reveal(detail.id));
       // 联动：控制远程主机时把主机的出图下载到这台电脑
@@ -1342,11 +1494,12 @@
         e.failed || e.error ? "error" : "ok", 6000));
     },
 
-    cloudChanged(){inited=false;if(visible)scheduleQuery(0);},
+    cloudChanged(){inited=false;if(visible)ensureInit().then((ok)=>{if(ok)scheduleQuery(0);});},
     syncState(states){syncStates=Object.assign({},states||{});renderInstances();},
     async onShow() {
       visible = true;
       App.api.cloud_request?.("sync_state",{}).then((r)=>{if(r?.ok){syncStates=r.instances||{};renderInstances();}}).catch(()=>{});
+      if (inited) reloadInstances();      // 上次打开之后实例可能关机、销毁、改名了
       if (!(await ensureInit())) return;
       layout(false);
       scheduleQuery(0);

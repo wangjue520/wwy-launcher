@@ -1,4 +1,5 @@
 """Model routing and bidirectional transfers. No shell interpolation or credential forwarding."""
+import json
 import hashlib
 import os
 from pathlib import Path
@@ -661,6 +662,8 @@ class Files:
         if not save.is_dir():
             # An unplugged drive or a deleted folder must not be silently recreated.
             raise CloudError("同步文件夹不存在，请重新选择 · " + str(save))
+        # 训练器：一次训练一个文件夹，和本机已有的同名训练分开放
+        runs = cloud_folders.Runs(records, directory, save) if target and self.kind == "trainer" else None
         batch, total, more = [], 0, False
         for stamp, rel, size in rows:
             self.session.check()
@@ -682,11 +685,16 @@ class Files:
             total += size
             if shutil.disk_usage(save).free < total + (2 << 30):
                 raise CloudError("本机剩余空间不足，已暂停同步，至少需预留 2 GiB")
-            folder=save
-            for sub in rel.split("/")[:-1]:
+            folder, subs = save, rel.split("/")[:-1]
+            if runs and subs:
+                folder = runs.place(subs.pop(0))
+                if not {save.resolve(), directory.resolve(), folder.parent.resolve()}.intersection(folder.resolve().parents):
+                    raise CloudError("缓存目录无效")
+            top = folder
+            for sub in subs:
                 folder=folder/sub
                 folder.mkdir(exist_ok=True)
-                if save.resolve() not in folder.resolve().parents:
+                if top.resolve() not in folder.resolve().parents:
                     raise CloudError("缓存目录无效")
             dest=folder/name
             if dest.exists():
@@ -714,10 +722,11 @@ class Files:
                 pool.download(metadata[rel], dest, lambda *_: None, self.session.check,
                               lanes=sync_lanes(size, [r[1] for r in batch], pool.width))
             os.utime(dest, (time.time(), min(time.time(), max(0, float(stamp)))))
-            if target:
+            if target and directory not in dest.parents:
                 with record_lock:
                     cloud_folders.record(records, dest)
-            marker.write_text("{}", encoding="utf8")
+            marker.write_text(json.dumps(dict(path=str(dest), size=size, mtime=dest.stat().st_mtime), ensure_ascii=False),
+                              encoding="utf8")
 
         if batch:
             self.report(f"多路直传 · 同步 {len(batch)} 个输出")

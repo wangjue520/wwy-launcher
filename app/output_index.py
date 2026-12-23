@@ -32,6 +32,7 @@ THUMB_DIR = os.path.join(DATA_DIR, "thumbs")
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif"}
 VIDEO_EXTS = {".mp4", ".webm", ".mov", ".mkv", ".m4v", ".avi"}
+MODEL_EXTS = {".safetensors"}      # 训练器练出来的 LoRA
 # 「其他」：音频、3D 等；配置/缓存类文件不算输出
 IGNORE_EXTS = {".txt", ".json", ".yaml", ".yml", ".tmp", ".part", ".db", ".ini", ".log",
                ".csv", ".py", ".pyc", ".lnk", ".url", ".civitai"}
@@ -88,6 +89,8 @@ def kind_of(path):
         return "image"
     if ext in VIDEO_EXTS:
         return "video"
+    if ext in MODEL_EXTS:
+        return "model"
     if ext in IGNORE_EXTS or os.path.basename(path).lower() in IGNORE_NAMES or not ext:
         return None
     return "other"
@@ -235,6 +238,8 @@ class OutputIndex:
         # 收藏夹「收藏时复制一份到文件夹」：老索引没有这一列，补上（空 = 不转移，只记录）
         if "copy_dir" not in {r[1] for r in self.db.execute("PRAGMA table_info(collections)")}:
             self.db.execute("ALTER TABLE collections ADD COLUMN copy_dir TEXT DEFAULT ''")
+        # 以前 .safetensors 记成「其他」
+        self.db.execute("UPDATE outputs SET kind='model' WHERE kind='other' AND lower(name) LIKE '%.safetensors'")
         self.fts = True
         try:
             self.db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS outputs_fts USING fts5(prompt, negative)")
@@ -519,6 +524,19 @@ class OutputIndex:
                 "missing": [r[0] for r in rows if r[4]],
                 # 缩略图版本号：文件内容变了（同 id 同路径被覆盖）URL 跟着变，浏览器缓存不会串图
                 "vers": [f"{int(r[5] or 0):x}{(r[6] or 0) % 4096:x}" for r in rows]}
+
+    def rows(self, f):
+        """训练器视图用：符合条件的文件的基本信息"""
+        where, args = self._where(f)
+        with self.lock:
+            rows = self.db.execute(f"SELECT o.id, o.path, o.name, o.kind, o.size, o.mtime FROM outputs o "
+                                   f"WHERE {where}", args).fetchall()
+        return [dict(zip(("id", "path", "name", "kind", "size", "mtime"), r)) for r in rows]
+
+    def model_sources(self):
+        """有 LoRA 文件的来源"""
+        with self.lock:
+            return {r[0] for r in self.db.execute("SELECT DISTINCT iid FROM outputs WHERE kind='model' AND missing=0")}
 
     def facets(self, f):
         """当前筛选条件下的角色 / LoRA / 模型 / tag 计数"""

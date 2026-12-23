@@ -249,7 +249,7 @@
           <span>镜像</span><span title="${esc(i.image_id)}">${esc(img)}</span>
           ${old?"":`<span>根目录</span><span>${esc(p.root||"自动检测")}</span>
           <span>端口</span><span>${esc(p.port||"自动检测")}</span>
-          <span>同步到</span><span class="x-sync-path" title="${esc(i.sync_folder||i.sync_default||"")}">${esc(i.sync_folder||"默认文件夹")}</span>`}
+          <span>同步到</span><span class="x-sync-path" title="${esc(i.sync_folder||i.sync_default||"")}">${esc(i.sync_folder||(k==="trainer"&&i.sync_default)||"默认文件夹")}</span>`}
         </div>
         <div class="action-row">${old?act("trainer","部署指定训练器…",true):off?act("open","启动",true):running?act("open","打开",true):""}
           ${running&&names[k]?act("restart","重启应用"):""}${running?act("release","停止"):""}${off&&i.retain&&!old?act("swap-gpu","换显卡"):""}${act("edit",old?"改名":"编辑实例")}

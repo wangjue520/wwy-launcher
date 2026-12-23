@@ -473,7 +473,7 @@ class SyncTests(Offline):
         with mock.patch.object(oi, "DATA_DIR",str(self.root)), mock.patch.object(oi, "DB_PATH",":memory:"):
             idx = oi.OutputIndex()
         self.addCleanup(idx.db.close)
-        for i,(iid,missing) in enumerate([("local",0),("xgc:a",0),("xgc:a",0),("xgc:a",1)]):
+        for i,(iid,missing) in enumerate([("local",0),("xgc:a",0),("xgc:a",0),("xgc:a",1),("xgc:old12345",0)]):
             idx.db.execute("INSERT INTO outputs(path,iid,missing,size,mtime) VALUES (?,?,?,?,?)",
                            (str(self.root/f"{i}.png"),iid,missing,1,1))
         owner=SimpleNamespace(_out_index=idx,_out_base="",_out_token="",_xgc=self.s,
@@ -481,12 +481,13 @@ class SyncTests(Offline):
         self.call("alias",iid="a",name="别名")
         self.s.known["b"]["status"]="stopped"
         with mock.patch.object(outputs.api_library,"_all_instance_cfgs",return_value=[("local","本机",{})]), \
-             mock.patch.object(outputs,"_output_sources",return_value=[("xgc:old12345",[])]):
+             mock.patch.object(outputs,"_output_sources",return_value=[("xgc:old12345",[]),("xgc:empty",[])]):
             result=outputs._api_outputs_info(owner)
             rows={r["id"]:r for r in result["instances"]}
-            self.assertEqual(rows["xgc:a"],dict(id="xgc:a",name="仙宫云 · 别名",count=2,running=True,cloud=True))
-            self.assertEqual(rows["local"],dict(id="local",name="本机",count=1,running=True,cloud=False))
+            self.assertEqual(rows["xgc:a"],dict(id="xgc:a",name="仙宫云 · 别名",count=2,running=True,cloud=True,trainer=False,gone=False,hidden=False))
+            self.assertEqual(rows["local"],dict(id="local",name="本机",count=1,running=True,cloud=False,hidden=False))
             self.assertFalse(rows["xgc:b"]["running"])
             self.assertEqual(rows["xgc:b"]["name"],"仙宫云 · ComfyUI b")
             self.assertEqual(rows["xgc:old12345"]["name"],"仙宫云 · 12345")
+            self.assertNotIn("xgc:empty",rows)      # 不在账号里、也没有同步下来的文件
             self.assertEqual(outputs._api_outputs_detail(owner,2)["instance_name"],rows["xgc:a"]["name"])

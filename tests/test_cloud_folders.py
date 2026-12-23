@@ -72,6 +72,52 @@ class Folders(unittest.TestCase):
         index.scan([], owned=owned)
         self.assertEqual(index.instance_counts(), {"xgc:abc": 2})
 
+    def trainer(self):
+        files = self.files()
+        files.kind = "trainer"
+        return files
+
+    def test_trainer_runs_do_not_mix_with_local_ones(self):
+        self.picture("cat/sample/1.png", b"cloud")
+        self.picture("dog/1.png", b"cloud")
+        local = self.picture("cat/a.txt", b"local", self.mine)
+        cache = cloud_folders.default(self.home, "abc")
+        self.assertEqual(self.trainer().sync_outputs(cache, target=str(self.mine))["copied"], 2)
+        self.assertEqual(os.listdir(self.mine/"cat"), ["a.txt"])
+        self.assertTrue((self.mine/"cat(1)"/"sample"/"1.png").is_file())
+        self.assertTrue((self.mine/"dog"/"1.png").is_file())
+        self.picture("cat/sample/2.png", b"later")          # 后面几轮还是放进同一个文件夹
+        self.assertEqual(self.trainer().sync_outputs(cache, target=str(self.mine))["copied"], 1)
+        self.assertEqual(sorted(os.listdir(self.mine/"cat(1)"/"sample")), ["1.png", "2.png"])
+        self.trainer().sync_outputs(cloud_folders.default(self.home, "xyz"), target=str(self.mine))     # 另一台同名的
+        self.assertEqual(sorted(p.name for p in self.mine.iterdir()), ["cat", "cat(1)", "cat(2)", "dog", "dog(1)"])
+        self.assertEqual(local.read_bytes(), b"local")
+        self.assertEqual({v for k, v in cloud_folders.owned(self.home).items() if "cat(1)" in k}, {"xgc:abc"})
+
+    def test_started_run_stays_where_it_was(self):
+        self.picture("cat/1.png")
+        cache = cloud_folders.default(self.home, "abc")
+        self.trainer().sync_outputs(cache)                   # 以前的版本：放在数据目录
+        self.picture("cat/2.png")
+        self.picture("dog/1.png")
+        self.trainer().sync_outputs(cache, target=str(self.mine))
+        self.assertEqual(sorted(os.listdir(cache/"cat")), ["1.png", "2.png"])
+        self.assertEqual(os.listdir(self.mine), ["dog"])
+        self.assertEqual(len(cloud_folders.owned(self.home)), 1)
+
+    def test_trainer_default_folder(self):
+        self.assertEqual(cloud_folders.trainer_folder("D:/x/launcher"), Path("D:/x")/cloud_folders.TRAINER_DIR)
+        self.assertEqual(cloud_folders.trainer_folder("D:/x/launcher", "D:/lora"), Path("D:/lora/output"))
+        from launcher_api import trainer
+        with mock.patch.object(trainer, "APP_DIR", str(self.root/"启动器")):
+            pick = lambda kind: cloud_folders.target(self.home, "abc", kind, lambda: trainer.cloud_output_folder(mock.Mock()))
+            self.assertEqual(pick("comfy"), "")
+            made = pick("trainer")
+            self.assertEqual(made, str(self.root/cloud_folders.TRAINER_DIR))
+            self.assertTrue(os.path.isdir(made))
+            cloud_folders.choose(self.home, "abc", str(self.mine))
+            self.assertEqual(pick("trainer"), str(self.mine))
+
     def test_missing_folder_pauses_instead_of_recreating(self):
         self.picture("a.png")
         folder = cloud_folders.choose(self.home, "abc", str(self.mine))
