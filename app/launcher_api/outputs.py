@@ -260,8 +260,16 @@ def _in_library(path, size, mtime, have):
     return ""
 
 
+def _lost_library(self):
+    """开着共享模型库，但设置的文件夹已经不在了 → 返回那个路径"""
+    path = (self.cfg.get("model_library_path") or "").strip()
+    return path if self.cfg.get("model_library_enabled") and path and not os.path.isdir(path) else ""
+
+
 def _lora_target(self):
     """LoRA 放到哪 → (文件夹, 显示用的名字)：开了共享模型库放库里，否则放当前实例的 LoRA 目录"""
+    if _lost_library(self):         # 库文件夹被删 / 移走了：别悄悄放进别的实例，返回空，入库时在原位置重建
+        return "", "共享模型库"
     root = api_library._lora_root(self)
     label = "共享模型库" if api_library._library_path(self) else ((cm.active_instance(self.cfg) or {}).get("name") or "当前实例")
     return root, label
@@ -281,7 +289,7 @@ def _api_outputs_runs(self, filters):
         for lo in run["loras"]:
             lo["size_text"] = _fmt_size(lo["size"])
             lo["in_library"] = bool(_in_library(path[lo["id"]], lo["size"], lo["mtime"], have))
-    return {"ok": True, "runs": runs, "target": label, "target_path": root}
+    return {"ok": True, "runs": runs, "target": label, "target_path": root or _lost_library(self)}
 
 
 LIB_DIR = "WWY模型库"
@@ -302,7 +310,7 @@ def _api_outputs_to_library(self, oid):
         return {"ok": False, "error": f"这个文件是{_KIND_NAMES[kind]}，不是 LoRA"}
     root, label = _lora_target(self)
     made = ""
-    if not root:                # 一个实例、一个模型库都没有：在启动器旁边建一个，不让用户先去别的页面设置
+    if not root:                # 一个实例、一个模型库都没有，或者库文件夹没了：建一个，不让用户先去别的页面设置
         made = (self.cfg.get("model_library_path") or "").strip() or os.path.join(os.path.dirname(APP_DIR), LIB_DIR)
         r = api_library._api_library_set(self, made, True)
         if not r["ok"]:

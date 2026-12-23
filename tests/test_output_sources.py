@@ -22,6 +22,8 @@ def _rows(names, base="D:\\o\\run"):
     return out
 
 
+ORIG_TARGET = outputs._lora_target
+
 class Grouping(unittest.TestCase):
     def test_epochs_final_and_leftovers(self):
         run, = osrc.group_runs(_rows([
@@ -203,6 +205,17 @@ class Api(unittest.TestCase):
             r = outputs._api_outputs_to_library(self.me, i)
         self.assertTrue(r["ok"], r)
         self.assertTrue(os.path.isfile(os.path.join(made, "loras", "a.safetensors")))
+
+    def test_lost_library_does_not_fall_back(self):
+        """开着共享模型库、文件夹却没了：说清楚原位置，不改放进当前实例"""
+        gone = str(self.root/"没了的库")
+        self.me.cfg = {"model_library_enabled": True, "model_library_path": gone}
+        with mock.patch.object(outputs.api_library, "_lora_root", lambda me: "实例的目录"):
+            self.assertEqual(outputs._lost_library(self.me), gone)
+            self.assertEqual(ORIG_TARGET(self.me)[0], "")
+            os.makedirs(gone)
+            self.assertEqual(outputs._lost_library(self.me), "")
+            self.assertEqual(ORIG_TARGET(self.me)[0], "实例的目录")
 
     def test_checkpoint_is_not_a_lora(self):
         self.put("r/a.safetensors", b"x")
