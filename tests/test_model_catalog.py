@@ -352,12 +352,40 @@ class RoutingTests(unittest.TestCase):
                 mock.patch("model_catalog.fetch_modelscope_tree",
                            lambda repo, timeout=15: {src["path"]: (o["size"], sha)}), \
                 mock.patch("fast_download.download", fake_fast), \
+                mock.patch("fast_download.env_proxy", return_value=""), \
                 mock.patch("mirror_manager.resolve_mode", lambda cfg, log=None: True):
             wa._batch_model_download(a, plan, "mcdl", "[模型下载]", lambda: False)
         done = [kw for s, t, kw in events if t == "done"]
         self.assertEqual(done, [{"ok": True, "downloaded": 1, "skipped": 0}])
         self.assertEqual(got["labels"], ["HF 镜像", "HF 官方", "魔搭"])
         self.assertEqual(got["sha"], sha)
+
+
+class CatalogSourcesTest(unittest.TestCase):
+    def test_modelscope_only_when_same_file(self):
+        import model_catalog as mc
+        tree = {"a/b.safetensors": (100, "ab" * 32)}
+        self.assertTrue(mc.modelscope_ok(tree, "a/b.safetensors", 100, "AB" * 32))
+        self.assertFalse(mc.modelscope_ok(tree, "a/b.safetensors", 100, "cd" * 32))
+        self.assertTrue(mc.modelscope_ok({"x": (5, None)}, "x", 5, "ab" * 32))
+        self.assertFalse(mc.modelscope_ok({"x": (5, None)}, "x", 6, None))
+        self.assertFalse(mc.modelscope_ok(tree, "missing", 100, None))
+        self.assertFalse(mc.modelscope_ok(None, "a/b.safetensors", 100, None))
+
+    def test_fast_and_fallback_sources_include_modelscope(self):
+        import model_catalog as mc
+        opt = {"src": [{"hf": "Org/Repo", "path": "split files/m.safetensors"}]}
+        bases = ["https://hf-mirror.com", "https://huggingface.co"]
+        ms = {("Org/Repo", "split files/m.safetensors")}
+        fast = mc.fast_sources(opt, bases, ms)
+        self.assertEqual([l for l, _u in fast], ["HF 镜像", "HF 官方", "魔搭"])
+        self.assertEqual(fast[2][1], "https://www.modelscope.cn/models/Org/Repo/resolve/master/split%20files/m.safetensors")
+        self.assertEqual([l for l, _u in mc.fast_sources(opt, bases)], ["HF 镜像", "HF 官方"])
+        self.assertEqual(mc.fast_sources({"src": [{"civitai": 1}]}, bases, ms), [])
+        cn = [h for h, _u, _c in mc.source_urls(opt, bases, True, ms)]
+        self.assertEqual(cn, ["hf-mirror.com", "modelscope.cn", "huggingface.co"])
+        glob = [h for h, _u, _c in mc.source_urls(opt, bases[::-1], False, ms)]
+        self.assertEqual(glob, ["huggingface.co", "hf-mirror.com", "modelscope.cn"])
 
 
 if __name__ == "__main__":

@@ -19,7 +19,6 @@ import io_transfer
 import json
 import os
 import re
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -324,13 +323,16 @@ def _read_mark(d):
         return {}
 
 
-def download_repo(repo, local, progress_cb=None, log_cb=None, cancel_flag=None, cfg=None, fetch_one=None, get=None):
-    """把仓库下到 local。已经下好、大小和 sha256 都对的文件跳过；每个文件按 source_order 换源，断了接着下。
-    progress_cb(已下载字节, 总字节, 当前文件名)。都下好后写训练器格式的 .lora_complete。"""
+def _repo_sources(repo, order, p, s, h):
+    import fast_download as fdl
+    return fdl.with_routes(fdl.model_sources(repo, p, h, s, hf_first=order[0] == "hf"))
+
+
+def download_repo(repo, local, progress_cb=None, log_cb=None, cancel_flag=None, cfg=None, sources_for=None, get=None):
+    """把仓库下到 local。已经下好、大小和 sha256 都对的文件跳过；其余用共用的下载引擎（测速挑最快的线路、多连接、
+    断点续传、sha256 校验）。progress_cb(已下载字节, 总字节, 当前文件名)。都下好后写训练器格式的 .lora_complete。"""
+    import fast_download as fdl
     log = log_cb or (lambda t: None)
-    if fetch_one is None:
-        import wd14_tagger_core as wt
-        fetch_one = wt._download_one
     order = source_order(cfg, log_cb)
     files = filter_files(list_repo_files(repo, order, log_cb, get))
     if not files:
@@ -356,47 +358,18 @@ def download_repo(repo, local, progress_cb=None, log_cb=None, cancel_flag=None, 
             todo.append((p, s, h))
     if todo:
         log(f"下载 {repo}：{len(todo)} 个文件，共 {sum(s for _, s, _ in todo) / 1e9:.2f} GB")
-    for k, (p, s, h) in enumerate(sorted(todo, key=lambda x: x[1])):
-        dest = os.path.join(local, p)
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
-        log(f"[{k + 1}/{len(todo)}] {p}（{s / 1e6:.1f} MB）")
-        fails = []
-        ok = False
-        for kind in order:
-            name, _, tpl = _SOURCES[kind]
-            url = tpl.format(repo=repo, file=urllib.parse.quote(p))
-            for attempt in range(1, 3):
-                if cancel_flag and cancel_flag():
-                    raise CaptionError("下载已取消")
-                try:
-                    fetch_one(url, dest, (lambda _n, d, _t, base=done_bytes: progress_cb(base + d, total, p))
-                              if progress_cb else None, log_cb, cancel_flag, p)
-                except Exception as e:
-                    if "取消" in str(e):
-                        raise CaptionError("下载已取消")
-                    fails.append(f"{name}: {type(e).__name__}: {str(e)[:120]}")
-                    log(f"  {name} 失败 —— {fails[-1]}")
-                    time.sleep(min(4, 2 * attempt))
-                    continue
-                if s and os.path.getsize(dest) != s:
-                    fails.append(f"{name}: 大小不对")
-                    os.remove(dest)
-                    continue
-                if h and sha256_file(dest, cancel_flag) != h:
-                    fails.append(f"{name}: 和官方 sha256 不一致")
-                    log(f"  ⚠ {p} 下载后校验不通过，换一个源重下")
-                    os.remove(dest)
-                    break
-                if h:
-                    checked[p] = h
-                ok = True
-                break
-            if ok:
-                break
-        if not ok:
-            raise CaptionError(f"{p} 下载失败，所有下载源都试过了：\n" + "\n".join("  · " + f for f in fails[-6:]) +
-                               "\n\n已下好的部分保留着，重新点下载会接着下。也可以到「高级选项」改网络模式后再试。")
-        done_bytes += s
+    sources_for = sources_for or (lambda p, s, h: _repo_sources(repo, order, p, s, h))
+    try:
+        fdl.download_many([(sources_for(p, s, h), os.path.join(local, p), s, h) for p, s, h in todo],
+                          progress_cb=(lambda d, _t, n: progress_cb(done_bytes + d, total, n)) if progress_cb else None,
+                          cancel_flag=cancel_flag, log_cb=log)
+    except fdl.Cancelled as e:
+        log(str(e))
+        raise CaptionError("下载已取消")      # 界面认这几个字：是自己取消的，不弹失败窗口
+    except (fdl.DownloadError, OSError) as e:
+        raise CaptionError(f"{repo} 下载失败，所有下载源都试过了：\n  · {e}\n\n"
+                           "已下好的部分保留着，重新点下载会接着下。也可以到「高级选项」改网络模式后再试。")
+    checked.update({p: h for p, _, h in todo if h})
     with open(os.path.join(local, MARK), "w", encoding="utf-8") as f:
         json.dump({"v": MARK_VERSION, "repo": repo, "sha256": checked}, f)
     return local
