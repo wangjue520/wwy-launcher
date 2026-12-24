@@ -206,23 +206,42 @@ class DownloadTest(Tmp):
                         for p, b in self.files.items()]
         self.calls = []
 
-    def fetch_ok(self, bad_hosts=()):
-        def fetch(url, dest, progress, log, cancel, name):
-            self.calls.append(url)
-            data = self.files[url.rsplit("/", 1)[-1]]
-            if any(h in url for h in bad_hosts):
-                data = b"X" * len(data)   # 线路把文件弄坏了：大小对、哈希不对
-            with open(dest, "wb") as f:
-                f.write(data)
-            if progress:
-                progress(name, len(data), len(data))
-        return fetch
+        import http.server
+        test = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                _, line, name = self.path.split("/")
+                test.calls.append(self.path)
+                if line == "down":
+                    return self.send_error(503)
+                data = test.files[name]
+                if line == "bad":
+                    data = b"X" * len(data)   # 线路把文件弄坏了：大小对、哈希不对
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        self.base = f"http://127.0.0.1:{srv.server_address[1]}"
+
+    def lines(self, *names):
+        """每个文件从这几条线路下（ok / bad / down）"""
+        import fast_download as fdl
+        return lambda p, s, h: [fdl.Source(n, f"{self.base}/{n}/{p}") for n in names]
 
     def test_filters_and_writes_trainer_marker(self):
         local = os.path.join(self.tmp, "repo")
         prog = []
         vc.download_repo("a/b", local, progress_cb=lambda d, t, n: prog.append((d, t)),
-                         fetch_one=self.fetch_ok(), get=lambda url: _Resp(self.listing))
+                         sources_for=self.lines("ok"), get=lambda url: _Resp(self.listing))
         self.assertEqual(sorted(os.listdir(local)), sorted(["config.json", "model.safetensors", vc.MARK]))
         with open(os.path.join(local, vc.MARK), encoding="utf-8") as f:
             mark = json.load(f)
@@ -232,16 +251,14 @@ class DownloadTest(Tmp):
         self.assertEqual(prog[-1][0], prog[-1][1])
         # 再下一次：都对上了，不再下载
         self.calls.clear()
-        vc.download_repo("a/b", local, fetch_one=self.fetch_ok(), get=lambda url: _Resp(self.listing))
+        vc.download_repo("a/b", local, sources_for=self.lines("ok"), get=lambda url: _Resp(self.listing))
         self.assertEqual(self.calls, [])
 
     def test_bad_sha_switches_source(self):
         local = os.path.join(self.tmp, "repo")
-        with mock.patch.object(vc, "source_order", return_value=["hf-mirror", "modelscope", "hf"]):
-            vc.download_repo("a/b", local, fetch_one=self.fetch_ok(bad_hosts=("hf-mirror",)), get=lambda url: _Resp(self.listing))
+        vc.download_repo("a/b", local, sources_for=self.lines("bad", "ok"), get=lambda url: _Resp(self.listing))
         big = [u for u in self.calls if u.endswith("model.safetensors")]
-        self.assertIn("hf-mirror.com", big[0])
-        self.assertIn("modelscope.cn", big[1])
+        self.assertEqual(big, ["/bad/model.safetensors", "/ok/model.safetensors"])
         with open(os.path.join(local, "model.safetensors"), "rb") as f:
             self.assertEqual(f.read(), self.files["model.safetensors"])
 
@@ -257,17 +274,16 @@ class DownloadTest(Tmp):
         self.assertEqual(files, [("config.json", 8, "")])
 
     def test_all_sources_fail(self):
-        def fetch(*a):
-            raise IOError("reset")
-        with mock.patch.object(vc.time, "sleep"):
+        import fast_download as fdl
+        with mock.patch.object(fdl.time, "sleep"):
             with self.assertRaises(vc.CaptionError) as cm:
-                vc.download_repo("a/b", os.path.join(self.tmp, "r"), fetch_one=fetch, get=lambda url: _Resp(self.listing))
+                vc.download_repo("a/b", os.path.join(self.tmp, "r"), sources_for=self.lines("down"), get=lambda url: _Resp(self.listing))
         self.assertIn("所有下载源都试过了", str(cm.exception))
 
     def test_cancel(self):
         with self.assertRaises(vc.CaptionError):
             vc.download_repo("a/b", os.path.join(self.tmp, "r"), cancel_flag=lambda: True,
-                             fetch_one=self.fetch_ok(), get=lambda url: _Resp(self.listing))
+                             sources_for=self.lines("ok"), get=lambda url: _Resp(self.listing))
 
 
 # ============================================================

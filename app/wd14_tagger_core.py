@@ -15,9 +15,6 @@ category 含义：9 = 评分(rating), 0 = 常规标签(general), 4 = 角色(char
 import csv
 import io
 import os
-import time
-
-import requests
 
 # numpy / PIL 故意不放在顶层 import——这个模块的 is_model_cached /
 # download_model / model_cache_dir 这几个函数在启动器主进程里也会被调用，
@@ -72,128 +69,58 @@ def is_model_cached(base_dir, model_key):
 # 模型下载
 # ============================================================
 
-# HuggingFace 的下载端点候选，按顺序尝试。
-#
-# 这一块是被实际反馈逼出来的：原来只有「国内就用 hf-mirror，否则直连官方」
-# 这一条路，一旦判错（比如挂了代理但代理不走 HF，或者 hf-mirror 当天抽风）
-# 就直接失败，用户看到的只有一句干巴巴的超时。
-#
-# 现在改成「所有端点依次试一遍」，跟网络环境探测结果无关 —— 探测只决定
-# 谁排前面。反正失败一个就换下一个，多试几次的代价远小于卡住不动。
-_HF_ENDPOINTS = [
-    ("https://hf-mirror.com", "hf-mirror 国内镜像"),
-    ("https://huggingface.co", "HuggingFace 官方"),
-]
-
-# 单个端点内部的重试次数。大文件（eva02-large 的 onnx 有 1.2GB）在国内
-# 网络下中途断流很常见，配合断点续传重试几次通常就能拿下。
-_RETRY_PER_ENDPOINT = 3
-_CONNECT_TIMEOUT = 15
-_READ_TIMEOUT = 60
-
-
-def _endpoint_order(cfg, log_cb=None):
-    """决定端点尝试顺序：国内网络把镜像排前面，否则官方优先。"""
-    order = list(_HF_ENDPOINTS)
-    use_mirror = True   # 探测不出来时默认镜像优先——国内用户占绝大多数
+def _hf_first(cfg, log_cb=None):
+    """国外网络官方源排前面；探测不出来时按国内算（国内用户占绝大多数）。只影响顺序，所有线路都会试。"""
     if cfg is not None:
         try:
             import mirror_manager as mm
-            use_mirror = mm.resolve_mode(cfg, log_cb)
+            return not mm.resolve_mode(cfg, log_cb)
         except Exception:
             pass
-    if not use_mirror:
-        order.reverse()
-    return order
+    return False
 
 
-def _download_one(url, dest, progress_cb=None, log_cb=None, cancel_flag=None, filename=""):
-    """
-    带断点续传的单文件下载。已有 .part 就从断点继续，服务端不支持 Range
-    （返回 200 而不是 206）就老老实实从头来。
-    """
-    tmp = dest + ".part"
-    done = os.path.getsize(tmp) if os.path.exists(tmp) else 0
-    headers = {"User-Agent": "forge-launcher-wd14/1.0"}
-    if done:
-        headers["Range"] = f"bytes={done}-"
-        if log_cb:
-            log_cb(f"  从 {done // 1048576} MB 处续传 ...")
-
-    with requests.get(url, stream=True, headers=headers,
-                      timeout=(_CONNECT_TIMEOUT, _READ_TIMEOUT)) as resp:
-        if done and resp.status_code == 200:
-            # 服务端不认 Range，之前下的那截作废
-            done = 0
-            mode = "wb"
-        elif done and resp.status_code == 206:
-            mode = "ab"
-        else:
-            done = 0
-            mode = "wb"
-        resp.raise_for_status()
-
-        total = int(resp.headers.get("content-length", 0)) + done
-        with open(tmp, mode) as f:
-            for chunk in resp.iter_content(chunk_size=1024 * 256):
-                if cancel_flag and cancel_flag():
-                    raise WD14TaggerError("下载已取消")
-                if not chunk:
-                    continue
-                f.write(chunk)
-                done += len(chunk)
-                if progress_cb:
-                    progress_cb(filename, done, total)
-
-    if total and os.path.getsize(tmp) < total:
-        raise IOError(f"文件不完整（{os.path.getsize(tmp)}/{total} 字节）")
-    os.replace(tmp, dest)
+def _official_files(repo, cfg, log_cb=None):
+    """这个仓库里文件的官方大小和 sha256：{路径: (大小, sha256)}。查不到就用记下来的（MS_SAME_FILES），再没有就空着。"""
+    import fast_download as fdl
+    import vlm_caption_core as vc
+    try:
+        return {p: (s, h) for p, s, h in vc.list_repo_files(repo, vc.source_order(cfg), log_cb)}
+    except vc.CaptionError:
+        return dict(fdl.MS_SAME_FILES.get(repo, ("", {}))[1])
 
 
 def download_model(base_dir, model_key, progress_cb=None, log_cb=None, cancel_flag=None, cfg=None):
+    """
+    下载引擎和训练器、常用模型共用（fast_download）：HF 镜像 / 魔搭 / HF 官方 × 直连 / 梯子一起测速用最快的，
+    多连接分段，断了 / 取消了接着下，下完核对 sha256。
+    """
+    import fast_download as fdl
     if model_key not in MODEL_CATALOG:
         raise WD14TaggerError(f"未知的模型: {model_key}")
     repo = MODEL_CATALOG[model_key]["repo"]
     target_dir = model_cache_dir(base_dir, model_key)
     os.makedirs(target_dir, exist_ok=True)
-
-    endpoints = _endpoint_order(cfg, log_cb)
-    failures = []
-
-    for filename in ("selected_tags.csv", "model.onnx"):
-        dest = os.path.join(target_dir, filename)
-        if os.path.exists(dest):
-            continue
+    need = [n for n in ("selected_tags.csv", "model.onnx") if not os.path.exists(os.path.join(target_dir, n))]
+    if not need:
+        return target_dir
+    official = _official_files(repo, cfg, log_cb)
+    hf_first = _hf_first(cfg, log_cb)
+    items = []
+    for name in need:
+        size, sha = official.get(name) or (0, "")
+        items.append((fdl.with_routes(fdl.model_sources(repo, name, sha, size, hf_first)),
+                      os.path.join(target_dir, name), size, sha))
+    try:
+        fdl.download_many(items, progress_cb=(lambda d, t, n: progress_cb(n, d, t)) if progress_cb else None,
+                          cancel_flag=cancel_flag, log_cb=log_cb)
+    except fdl.Cancelled as e:
         if log_cb:
-            log_cb(f"正在下载 {filename} ...")
-
-        ok = False
-        for base, label in endpoints:
-            url = f"{base}/{repo}/resolve/main/{filename}"
-            for attempt in range(1, _RETRY_PER_ENDPOINT + 1):
-                if cancel_flag and cancel_flag():
-                    raise WD14TaggerError("下载已取消")
-                try:
-                    if log_cb and (attempt > 1 or label != endpoints[0][1]):
-                        log_cb(f"  尝试 {label}（第 {attempt} 次）...")
-                    _download_one(url, dest, progress_cb, log_cb, cancel_flag, filename)
-                    ok = True
-                    break
-                except WD14TaggerError:
-                    raise                      # 取消，直接往外抛
-                except Exception as e:
-                    msg = f"{label}: {type(e).__name__}: {str(e)[:120]}"
-                    failures.append(msg)
-                    if log_cb:
-                        log_cb(f"  失败 —— {msg}")
-                    if attempt < _RETRY_PER_ENDPOINT:
-                        time.sleep(2 * attempt)   # 简单退避，别把对面打死
-            if ok:
-                break
-
-        if not ok:
-            raise WD14TaggerError(_download_help_text(model_key, repo, filename, failures))
-
+            log_cb(str(e))
+        raise WD14TaggerError("已取消")        # 界面认这几个字：是自己取消的，不弹失败窗口
+    except (fdl.DownloadError, OSError) as e:
+        left = next((n for n in need if not os.path.exists(os.path.join(target_dir, n))), "model.onnx")
+        raise WD14TaggerError(_download_help_text(model_key, repo, left, [str(e)]))
     return target_dir
 
 

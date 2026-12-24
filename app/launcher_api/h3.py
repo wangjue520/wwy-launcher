@@ -281,7 +281,7 @@ def _batch_model_download(self, plan, scope, tag, cancelled):
             fast = mc.fast_sources({"src": p["srcs"]}, bases, ms_files)
             if fast:
                 try:
-                    result = fdl.download([fdl.Source(label, url) for label, url in fast], p["dest"], p["name"],
+                    result = fdl.download(fdl.with_routes([fdl.Source(label, url) for label, url in fast]), p["dest"], p["name"],
                                           size=p["size"], sha256=p["sha"], progress_cb=prog,
                                           cancel_flag=cancelled, log_cb=lambda t: log(f"{tag} {t}"))
                 except Exception as e:

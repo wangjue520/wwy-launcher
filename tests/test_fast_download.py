@@ -1,4 +1,5 @@
 """
+（和 app/fast_download.py 一样，启动器、训练器两个仓库里是同一份，改了一边要复制到另一边）
 分段下载：挑最快的线路、多连接、续传、低速换线、线路出错换线、校验。
 用本机起的小 HTTP 服务模拟各条线路（支持 Range，可以限速 / 出错 / 给不一样的文件）。
 运行：python -m unittest discover -s tests -p "test_fast_download.py"
@@ -21,6 +22,7 @@ from unittest import mock
 import fast_download as fdl  # noqa: E402
 
 DATA = random.Random(7).randbytes(3 * 1024 * 1024 + 12345)
+MB = 1024 * 1024
 SHA = hashlib.sha256(DATA).hexdigest()
 
 
@@ -30,6 +32,8 @@ class _Server:
     def __init__(self):
         self.routes = {}
         self.hits = {}
+        self.proxied = 0
+        self.auth = {}
         srv = self
 
         class H(BaseHTTPRequestHandler):
@@ -38,7 +42,16 @@ class _Server:
 
             def do_GET(self):
                 name = self.path.strip("/")
+                if "://" in self.path:      # 当代理用时收到的是完整地址
+                    srv.proxied += 1
+                    name = self.path.rsplit("/", 1)[1]
                 r = srv.routes.get(name)
+                srv.auth[name] = self.headers.get("Authorization")
+                if r and r.get("to"):
+                    self.send_response(302)
+                    self.send_header("Location", r["to"])
+                    self.end_headers()
+                    return
                 srv.hits[name] = srv.hits.get(name, 0) + 1
                 if r is None:
                     self.send_error(404)
@@ -57,7 +70,11 @@ class _Server:
                 else:
                     a, b = 0, len(data) - 1
                     self.send_response(200)
-                self.send_header("Content-Length", str(b - a + 1))
+                if r.get("cut"):          # 说好发这么多，发一半就断
+                    b = a + (b - a) // 2
+                    self.send_header("Content-Length", str((b - a) * 2))
+                else:
+                    self.send_header("Content-Length", str(b - a + 1))
                 self.end_headers()
                 pos = a
                 try:
@@ -240,31 +257,183 @@ class FastDownloadTest(unittest.TestCase):
         self.assertGreaterEqual(self.srv.hits["a"], 4)
 
 
-class CatalogSourcesTest(unittest.TestCase):
-    def test_modelscope_only_when_same_file(self):
-        import model_catalog as mc
-        tree = {"a/b.safetensors": (100, "ab" * 32)}
-        self.assertTrue(mc.modelscope_ok(tree, "a/b.safetensors", 100, "AB" * 32))
-        self.assertFalse(mc.modelscope_ok(tree, "a/b.safetensors", 100, "cd" * 32))
-        self.assertTrue(mc.modelscope_ok({"x": (5, None)}, "x", 5, "ab" * 32))
-        self.assertFalse(mc.modelscope_ok({"x": (5, None)}, "x", 6, None))
-        self.assertFalse(mc.modelscope_ok(tree, "missing", 100, None))
-        self.assertFalse(mc.modelscope_ok(None, "a/b.safetensors", 100, None))
+    # ---- 断点 ----
+    def cancel_after(self, sec, **kw):
+        stop = threading.Event()
+        threading.Timer(sec, stop.set).start()
+        with self.assertRaises(fdl.Cancelled):
+            self.run_dl(["a"], cancel_flag=stop.is_set, **kw)
 
-    def test_fast_and_fallback_sources_include_modelscope(self):
-        import model_catalog as mc
-        opt = {"src": [{"hf": "Org/Repo", "path": "split files/m.safetensors"}]}
-        bases = ["https://hf-mirror.com", "https://huggingface.co"]
-        ms = {("Org/Repo", "split files/m.safetensors")}
-        fast = mc.fast_sources(opt, bases, ms)
-        self.assertEqual([l for l, _u in fast], ["HF 镜像", "HF 官方", "魔搭"])
-        self.assertEqual(fast[2][1], "https://www.modelscope.cn/models/Org/Repo/resolve/master/split%20files/m.safetensors")
-        self.assertEqual([l for l, _u in mc.fast_sources(opt, bases)], ["HF 镜像", "HF 官方"])
-        self.assertEqual(mc.fast_sources({"src": [{"civitai": 1}]}, bases, ms), [])
-        cn = [h for h, _u, _c in mc.source_urls(opt, bases, True, ms)]
-        self.assertEqual(cn, ["hf-mirror.com", "modelscope.cn", "huggingface.co"])
-        glob = [h for h, _u, _c in mc.source_urls(opt, bases[::-1], False, ms)]
-        self.assertEqual(glob, ["huggingface.co", "hf-mirror.com", "modelscope.cn"])
+    def test_stop_in_last_piece_keeps_progress(self):
+        """只剩最后一块时停了又开：接着下，不会每次退回到块的开头（训练器卡在 99% 的那个问题）"""
+        part = os.path.join(self.dir, "model.safetensors.part")
+        with open(part, "wb") as f:
+            f.write(DATA[:2 * MB] + bytes(MB) + DATA[3 * MB:])
+        with open(part + ".json", "w", encoding="utf-8") as f:
+            json.dump({"size": len(DATA), "todo": [[2 * MB, 3 * MB]]}, f)
+        self.srv.routes = {"a": {"bps": 128 * 1024}}
+        seen = [fdl.partial_bytes(part)]
+        for _ in range(2):
+            self.cancel_after(1.2, threads=2)
+            seen.append(fdl.partial_bytes(part))
+        self.assertLess(seen[0], seen[1])
+        self.assertLess(seen[1], seen[2])
+        self.srv.routes = {"a": {}}
+        path, ok = self.run_dl(["a"])
+        self.assertTrue(ok)
+        self.assertEqual(self.read(path), DATA)
+
+    def test_reads_old_trainer_state(self):
+        """训练器 0.1.11 的断点（按整块记的 total / done）接着用，不重下"""
+        part = os.path.join(self.dir, "model.safetensors.part")
+        with mock.patch.object(fdl, "OLD_TRAINER_CHUNK", MB):
+            with open(part, "wb") as f:
+                f.write(DATA[:MB] + bytes(MB) + DATA[2 * MB:])
+            with open(part + ".json", "w", encoding="utf-8") as f:
+                json.dump({"total": len(DATA), "done": [0, 2, 3]}, f)
+            self.assertEqual(fdl.partial_bytes(part), len(DATA) - MB)
+            self.srv.routes = {"a": {}}
+            path, ok = self.run_dl(["a"])
+        self.assertTrue(ok)
+        self.assertEqual(self.read(path), DATA)
+        self.assertLess(self.srv.counts["a"], MB + fdl.PROBE_BYTES + 4 * fdl.PIECE)
+
+    def test_killed_right_after_start_is_not_mistaken_for_done(self):
+        """刚开始下就被强行关掉：文件里有空洞，靠一开始就写好的断点认出来"""
+        part = os.path.join(self.dir, "model.safetensors.part")
+        states = []
+        real = fdl._Job.worker
+
+        def worker(job):
+            states.append(os.path.isfile(part + ".json"))
+            return real(job)
+        self.srv.routes = {"a": {}}
+        with mock.patch.object(fdl._Job, "worker", worker):
+            self.run_dl(["a"])
+        self.assertTrue(states and all(states))
+
+    # ---- 直连 / 梯子 ----
+    def test_routes_pick_the_faster_of_direct_and_proxy(self):
+        """直连连不上 → 走梯子；直连更快 → 走直连"""
+        proxy = f"http://127.0.0.1:{self.srv.port}"
+        self.srv.routes = {"m": {}}
+        only_proxy = [fdl.Source("HF", "http://no-such-host.invalid/m")]
+        for lib in self.libs():
+            with self.subTest(lib=lib), mock.patch.object(fdl, "requests", lib):
+                usable, _size, bad = fdl.probe(fdl.with_routes(only_proxy, [proxy]), len(DATA))
+                self.assertEqual([s.label for s in usable], ["HF·梯子"])
+                self.assertEqual([s.label for s, _w in bad], ["HF·直连"])
+                n = self.srv.proxied
+                direct = fdl.with_routes([self.srv.src("m")], ["http://127.0.0.1:9"])   # 梯子端口是死的
+                usable, _size, _bad = fdl.probe(direct, len(DATA))
+                self.assertEqual([s.label for s in usable], ["m·直连"])
+                self.assertEqual(self.srv.proxied, n)
+
+    def test_redirect_stays_on_proxy_and_drops_token(self):
+        """HF 会跳到 CDN：跳转后还走同一个梯子，token 不带给别的域名"""
+        self.srv.routes = {"hf": {"to": "http://cdn.invalid/m"}, "m": {}}
+        for lib in self.libs():
+            with self.subTest(lib=lib), mock.patch.object(fdl, "requests", lib):
+                src = fdl.Source("HF", "http://hf.invalid/hf", {"Authorization": "Bearer t"},
+                                 f"http://127.0.0.1:{self.srv.port}")
+                self.assertTrue(fdl.probe([src], len(DATA))[0])
+                self.assertEqual(self.srv.auth["hf"], "Bearer t")
+                self.assertIsNone(self.srv.auth["m"])
+
+    def test_direct_ignores_environment_proxy(self):
+        self.srv.routes = {"m": {}}
+        env = {k: "http://127.0.0.1:9" for k in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy")}
+        env.update(NO_PROXY="", no_proxy="")
+        for lib in self.libs():
+            with self.subTest(lib=lib), mock.patch.object(fdl, "requests", lib), mock.patch.dict(os.environ, env):
+                src = self.srv.src("m")
+                src.proxy = ""
+                self.assertTrue(fdl.probe([src], len(DATA))[0])
+                self.assertFalse(fdl.probe([self.srv.src("m")], len(DATA))[0])   # 没指定的跟着环境走
+
+    def test_with_routes_without_proxy_is_unchanged(self):
+        src = [fdl.Source("a", "http://x/a")]
+        self.assertEqual(fdl.with_routes(src, []), src)
+        with mock.patch.object(fdl, "env_proxy", return_value=""):
+            self.assertEqual(fdl.with_routes(src), src)
+
+    @staticmethod
+    def libs():
+        return [None] + ([fdl.requests] if fdl.requests else [])
+
+    def test_works_without_requests(self):
+        """训练器自带的 Python 没有 requests：用标准库也一样能分段、续传、校验"""
+        with mock.patch.object(fdl, "requests", None):
+            self.srv.routes = {"a": {"bps": 256 * 1024}}
+            self.cancel_after(1.2, threads=4)
+            self.srv.routes = {"a": {}, "bad": {"fail": 99}}
+            path, ok = self.run_dl(["bad", "a"], threads=4)
+        self.assertTrue(ok)
+        self.assertEqual(self.read(path), DATA)
+
+    # ---- 一组文件 ----
+    def many(self, *files, **kw):
+        prog = []
+        items = [([self.srv.src(n) for n in names], os.path.join(self.dir, name), size, sha)
+                 for names, name, size, sha in files]
+        fdl.download_many(items, progress_cb=lambda d, t, n: prog.append((d, t)), log_cb=self.logs.append, **kw)
+        return prog
+
+    def test_many_small_and_big(self):
+        small = b"tag,count" * 100
+        self.srv.routes = {"csv": {"data": small}, "a": {}, "b": {"bps": 300 * 1024}}
+        with mock.patch.object(fdl, "SMALL", MB):
+            prog = self.many((["b", "a"], "model.onnx", len(DATA), SHA),
+                             (["csv"], "sub/tags.csv", len(small), hashlib.sha256(small).hexdigest()))
+        self.assertEqual(self.read(os.path.join(self.dir, "sub", "tags.csv")), small)
+        self.assertEqual(self.read(os.path.join(self.dir, "model.onnx")), DATA)
+        self.assertEqual(prog[-1], (len(DATA) + len(small),) * 2)
+        self.assertTrue(all(d <= t for d, t in prog))
+
+    def test_many_bad_data_retries_on_another_source(self):
+        bad = bytes(len(DATA))
+        self.srv.routes = {"bad": {"data": bad}, "good": {"bps": 2 * MB}}
+        with mock.patch.object(fdl, "SMALL", MB):
+            self.many((["bad", "good"], "model.onnx", len(DATA), SHA))
+        self.assertEqual(self.read(os.path.join(self.dir, "model.onnx")), DATA)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "model.onnx.broken")))
+
+    def test_many_falls_back_to_single_connection(self):
+        self.srv.routes = {"norange": {"range": False}}
+        with mock.patch.object(fdl, "SMALL", MB):
+            self.many((["norange"], "model.onnx", len(DATA), SHA))
+        self.assertEqual(self.read(os.path.join(self.dir, "model.onnx")), DATA)
+
+    def test_single_switches_and_resumes_after_cut(self):
+        self.srv.routes = {"cut": {"cut": True}, "ok": {}}
+        path = fdl.download_single([self.srv.src("cut"), self.srv.src("ok")], self.dir, "m.bin", len(DATA), SHA)
+        self.assertEqual(self.read(path), DATA)
+        self.assertLess(self.srv.counts["ok"], len(DATA) // 2 + 64 * 1024)   # 后一条线路只下剩下的
+
+    def test_many_all_fail(self):
+        with mock.patch.object(fdl.time, "sleep"), self.assertRaises(fdl.DownloadError):
+            self.many((["missing"], "x.bin", 100, ""))
+
+
+class ModelSourcesTest(unittest.TestCase):
+    REPO = "SmilingWolf/wd-eva02-large-tagger-v3"
+
+    def test_modelscope_same_file(self):
+        size, sha = fdl.MS_SAME_FILES[self.REPO][1]["model.onnx"]
+        urls = {s.label: s.url for s in fdl.model_sources(self.REPO, "model.onnx", sha.upper(), size)}
+        self.assertEqual(list(urls), ["HF 镜像", "魔搭", "HF 官方"])
+        self.assertIn("/models/fireicewolf/wd-eva02-large-tagger-v3/resolve/master/model.onnx", urls["魔搭"])
+
+    def test_modelscope_dropped_when_official_changed(self):
+        for sha, size in (("0" * 64, 1260435999), (None, 5)):
+            self.assertNotIn("魔搭", [s.label for s in fdl.model_sources(self.REPO, "model.onnx", sha, size)])
+        self.assertNotIn("魔搭", [s.label for s in fdl.model_sources(self.REPO, "config.json")])
+
+    def test_other_repos_use_same_name(self):
+        ss = fdl.model_sources("Qwen/X", "a b/m.bin", hf_first=True, hf_headers={"Authorization": "Bearer t"})
+        self.assertEqual([s.label for s in ss], ["HF 官方", "HF 镜像", "魔搭"])
+        self.assertTrue(ss[2].url.endswith("/models/Qwen/X/resolve/master/a%20b/m.bin"))
+        self.assertEqual([bool(s.headers) for s in ss], [True, False, False])   # token 只给 HF 官方
 
 
 if __name__ == "__main__":
