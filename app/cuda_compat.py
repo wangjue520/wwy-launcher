@@ -66,7 +66,8 @@ def driver_cuda_version():
         try:
             r = subprocess.run([exe], capture_output=True, timeout=15, creationflags=_NO_WINDOW)
             out = (r.stdout or b"").decode("utf-8", errors="replace")
-            m = re.search(r"CUDA Version:\s*(\d+)\.(\d+)", out)
+            # 新驱动（621 起见到的）把表头改成了 "CUDA UMD Version: 13.5"
+            m = re.search(r"CUDA (?:UMD )?Version:\s*(\d+)\.(\d+)", out)
             if m:
                 v = (int(m.group(1)), int(m.group(2)))
         except Exception:

@@ -418,6 +418,11 @@
           App.refreshCmdPreview(st.cmd_args);
         } catch (err) { console.error(err); }
       });
+      App.on("deploy", "torch_done", (e) => {
+        setRunning(false); prog.hide();
+        if (e.ok) App.toast(e.text, "ok", 6000);
+        else App.modal("更换 torch 没有完成", App.esc(e.text || ""), [{ id: "ok", label: "知道了", kind: "primary" }]);
+      });
       App.on("deploy", "error", (e) => {
         setRunning(false); prog.hide();
         App.modal(e.title || "部署出错", App.esc(e.text || ""), [{ id: "ok", label: "知道了", kind: "primary" }]);

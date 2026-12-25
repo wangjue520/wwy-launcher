@@ -229,7 +229,7 @@ def _api_instance_config_get(self, iid):
     if cfg is None:
         return {"ok": False, "error": "实例不存在"}
     return {"ok": True, "iid": iid, "config": cfg,
-            "cmd_args": cm.build_commandline_args(cfg)}
+            "cmd_args": cm.shown_args(cfg)}
 
 
 def _api_instance_config_update(self, iid, changes):
@@ -252,7 +252,7 @@ def _api_instance_config_update(self, iid, changes):
             cm.project_active(self.cfg)
         cm.save_config(self.cfg)
         eff = cm.instance_cfg(self.cfg, iid)
-    out = {"ok": True, "cmd_args": cm.build_commandline_args(eff)}
+    out = {"ok": True, "cmd_args": cm.shown_args(eff)}
     if fixed:
         # 只是把误选的分支改回原样时实例没变，不用广播（否则前端会白白整页重载）
         if inst.get("webui_branch") != before:
@@ -303,9 +303,11 @@ def _api_launch_tuning(self, iid):
     try:
         hints = launch_tuning.hints(cfg, _total_vram_mb())
         presets = launch_tuning.extra_presets(cfg)
+        sets = launch_tuning.arg_sets(cfg, _total_vram_mb())
+        unknown = launch_tuning.unknown_extra(cfg)
     except Exception as e:
         return {"ok": False, "error": str(e)}
-    return {"ok": True, "iid": iid, "hints": hints, "presets": presets}
+    return {"ok": True, "iid": iid, "hints": hints, "presets": presets, "sets": sets, "unknown": unknown}
 
 
 # 挂到 LauncherApi 上的方法：前端的 window.pywebview.api.<名字> → 这里的函数（launcher_api/__init__.py 统一挂）

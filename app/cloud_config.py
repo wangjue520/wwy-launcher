@@ -12,6 +12,7 @@ _MANAGED = {
     "enable_listen", "enable_share", "port", "autolaunch", "auto_open_browser_on_ready",
     "webui_root", "custom_python_path", "custom_git_path", "bat_file_name",
     "use_portable_env", "webui_variant", "gpu_backend", "amd_gfx", "launch_args_migrated",
+    "smart_args", "safe_launch",
 }
 _NETWORK = {"--port", "--listen", "--server-name", "--server-port", "--share",
             "--autolaunch", "--auto-launch", "--disable-auto-launch", "--ngrok",

@@ -42,7 +42,7 @@ _LINK_LOCAL_KEYS = {"page_browser", "page_browser_path"}
 # 图片反推 / 图片信息两页处理的是这台电脑上的图片，远程时也在本机跑）
 _LINK_LOCAL_SCOPES = {"link", "launcher", "wd14", "caption", "meta"}
 # 远程模式下界面风格等按本机的来，不去改主机的；反推 / 图片信息的设置也是本机的
-_LINK_LOCAL_CFG = {"ui_theme", "meta_view_mode"}
+_LINK_LOCAL_CFG = {"ui_theme", "hide_titlebar", "meta_view_mode"}
 _LINK_LOCAL_CFG_PREFIX = ("wd14_", "caption_")
 
 
@@ -112,7 +112,7 @@ def _link_dispatch(self, method, args):
         return _link_import_start(self, *args)
     if method == "link_model_bundle":
         return _link_model_bundle(self, *args)
-    if method.startswith(("_", "link_")) or method in _LINK_DENY:
+    if method.startswith(("_", "link_", "win_")) or method in _LINK_DENY:
         raise PermissionError(f"远程不能调用主机的 {method}")
     if method == "update_config" and args and isinstance(args[0], dict):
         # 通用的改配置接口也要拦：只拦专用接口的话，远端照样能把主机的浏览器换成任意 exe

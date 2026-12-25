@@ -84,6 +84,7 @@ def _api_meta_load(self, path):
         "text_boxes": meta.get("text_boxes") or [],
         "text_stages": meta.get("text_stages") or [],
         "can_ai": bool(meta.get("can_ai")),
+        "has_workflow": bool(meta.get("can_ai")),      # 图里有 ComfyUI 节点图：可以预览
         "rows": meta["rows"],
         "loras": meta["loras"],
         "characters": meta["characters"],
@@ -852,6 +853,7 @@ def _meta_response(meta, path):
         "text_boxes": meta.get("text_boxes") or [],
         "text_stages": meta.get("text_stages") or [],
         "can_ai": bool(meta.get("can_ai")),
+        "has_workflow": bool(meta.get("can_ai")),      # 图里有 ComfyUI 节点图：可以预览
         "rows": meta["rows"],
         "loras": meta["loras"],
         "characters": meta["characters"],
@@ -913,6 +915,27 @@ def _api_meta_deep(self, path):
     只在前端直读什么都没读出来时才调，属于兜底而不是主路径。
     """
     return _api_meta_load(self, path)
+
+
+def _api_meta_workflow(self):
+    """预览工作流：图片信息页当前这张（图片 / 视频 / 工作流 .json）"""
+    m = getattr(self, "_meta_meta", None)
+    if m is None:
+        return {"ok": False, "error": "先在图片信息页打开一张图"}
+    return workflow_response(m)
+
+
+def workflow_response(m):
+    """元数据 → 前端画图用的结构，图片信息页和输出管理共用"""
+    import workflow_view
+    try:
+        view = workflow_view.build(m)
+    except Exception as e:
+        print(f"[工作流预览] 整理失败：{type(e).__name__}: {e}", flush=True)
+        return {"ok": False, "error": f"这个工作流的格式认不出来：{type(e).__name__}: {e}"}
+    if not view:
+        return {"ok": False, "error": "这里面没有 ComfyUI 工作流"}
+    return {"ok": True, "view": view}
 
 
 def _api_meta_ai_analyze(self, force=False):
@@ -984,6 +1007,7 @@ API = {
     "meta_parse": _api_meta_parse,
     "meta_deep": _api_meta_deep,
     "meta_ai_analyze": _api_meta_ai_analyze,
+    "meta_workflow": _api_meta_workflow,
     "meta_preview": _api_meta_preview,
     "_make_preview": _make_preview,
     "reveal_image": _api_reveal_image,

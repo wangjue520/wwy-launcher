@@ -13,6 +13,8 @@ import launch_tuning as lt  # noqa: E402
 CLI_NEW = 'parser.add_argument("--enable-triton-backend", action="store_true")\n' \
           'parser.add_argument("--disable-triton-backend", action="store_true")\n' \
           'parser.add_argument("--disable-dynamic-vram", action="store_true")\n' \
+          'parser.add_argument("--use-sage-attention", action="store_true")\n' \
+          'parser.add_argument("--fast", nargs="*")\n' \
           'parser.add_argument("--preview-method", type=str)\n'
 CLI_OLD = 'parser.add_argument("--preview-method", type=str)\n'
 
@@ -58,6 +60,14 @@ class TritonAutoTest(_Comfy):
         self.cli(CLI_OLD)
         self.assertIsNone(lt.comfy_triton_arg(self.cfg), "老版本 ComfyUI 不认这个参数，加了会启动失败")
         self.assertNotIn(lt.TRITON_FLAG, cm.build_comfy_args(self.cfg))
+
+    def test_new_torch_does_not_need_it(self):
+        """CUDA 13 的 torch 自带内核能用，Triton 开不开一样快：自动档不加、不提醒，手动选「开」照加"""
+        self.install("triton")
+        self.install("torch-2.11.0+cu130.dist-info")
+        self.assertIsNone(lt.comfy_triton_arg(self.cfg))
+        self.assertNotIn("triton_off", [h["id"] for h in lt.hints(dict(self.cfg, comfy_triton_backend="off"))])
+        self.assertEqual(lt.comfy_triton_arg(dict(self.cfg, comfy_triton_backend="on")), lt.TRITON_FLAG)
 
     def test_off_and_on(self):
         self.install("triton")
@@ -251,7 +261,7 @@ class PresetsTest(_Comfy):
     def test_webui(self):
         with tempfile.TemporaryDirectory() as root:
             cfg = dict(cm.DEFAULT_CONFIG, webui_branch="neo2", webui_root=root)
-            self.assertEqual([p["arg"] for p in lt.extra_presets(cfg)], ["--cuda-stream", "--disable-smart-memory"],
+            self.assertEqual([p["arg"] for p in lt.extra_presets(cfg)], [lt.TRITON_FLAG, "--cuda-stream", "--disable-smart-memory"],
                              "新版 Neo 的锁页内存有勾选框，不重复给")
             cfg["webui_branch"] = "classic"
             self.assertIn("--pin-shared-memory", [p["arg"] for p in lt.extra_presets(cfg)])

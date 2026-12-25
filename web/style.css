@@ -375,6 +375,7 @@ input[type="range"]:focus::-webkit-slider-thumb { box-shadow: 0 0 0 3px rgba(255
 /* 高级选项：「自定义追加参数」的快捷预设、顶部的降速提示条。只用各主题都有的兼容变量 */
 .arg-chips { display: flex; flex-wrap: wrap; gap: 6px 8px; margin: 10px 0 0; }
 .arg-chips[hidden] { display: none; }
+.arg-unknown { color: var(--bad); }
 .arg-chip {
   display: inline-flex; align-items: baseline; gap: 7px;
   background: var(--input-bg); border: 1px solid var(--border); border-radius: 0;
@@ -1756,3 +1757,71 @@ body:not(.remote-mode) [data-remote-only] { display: none !important; }
   :root:not([data-ui-theme="rhine"]) .page { max-width: 2100px; }
   :root:not([data-ui-theme="rhine"]) #page-launch.active { grid-template-columns: minmax(560px, 1fr) minmax(600px, 1.4fr); }
 }
+
+/* ============ 藏掉系统标题栏（app/window_frame.py + js/winframe.js） ============
+   .no-titlebar 只在后端真的去掉标题栏之后才有。app-region: drag 的地方按住能拖窗口、
+   双击最大化；浮在上面的抽屉 / 弹窗要写 no-drag，不然点它们会变成拖窗口。 */
+#win-ctl, #win-edge { display: none; }
+.no-titlebar #win-ctl { display: flex; position: fixed; top: 0; right: 0; z-index: 700; app-region: no-drag; color: var(--ink); }
+#win-ctl button {
+  width: 44px; height: 32px; padding: 0; border: 0; border-radius: 0; background: transparent; color: inherit;
+  display: flex; align-items: center; justify-content: center; cursor: default; box-shadow: none; transition: background .12s;
+}
+#win-ctl svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1; shape-rendering: crispEdges; }
+#win-ctl [data-win="close"] svg { shape-rendering: auto; }
+#win-ctl button:hover { background: color-mix(in srgb, currentColor 14%, transparent); }
+#win-ctl [data-win="close"]:hover { background: #c42b1c; color: #fff; }
+.no-titlebar:not(.win-zoomed) #win-edge { display: block; position: fixed; left: 0; right: 0; top: 0; height: 4px; z-index: 701; cursor: ns-resize; app-region: no-drag; }
+/* 开屏、看图层、对比层、工作流预览都是深色底，按钮跟着变浅 */
+.no-titlebar:has(#lightbox:not([hidden]), #out-compare:not([hidden]), #wf-view:not([hidden])) #win-ctl,
+.no-titlebar:has(#splash.efs:not(.efs-go)) #win-ctl { color: #eef0ea; }
+
+.no-titlebar :is(#topbar, #dx-axis, .brand, .lb-tools, .cmp-tools, .wf-tools, #splash) { app-region: drag; }
+.no-titlebar :is(#topbar, #dx-axis, .brand, .lb-tools, .cmp-tools, .wf-tools) :is(button, a, input, select, label),
+.no-titlebar :is(#modal-mask, #diag-drawer, #out-detail, #toasts) { app-region: no-drag; }
+.no-titlebar #topbar-extra { margin-right: 118px; }
+.no-titlebar .cmp-tools, .no-titlebar .wf-tools { padding-right: 146px; }
+.no-titlebar[data-ui-theme="dissoc"] #dx-axis { padding-right: 140px; }
+.no-titlebar .od-head, .no-titlebar .dg-head { padding-top: 38px; }
+
+/* ============ 工作流预览（js/workflow.js） ============ 不管哪个风格都是深色画布，和 ComfyUI 一样 */
+.wf-view { position: fixed; inset: 0; z-index: 92; background: #17181b; color: #e4e5e1; display: flex; flex-direction: column; }
+.wf-view[hidden] { display: none; }
+.wf-tools { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; padding: 9px 14px; flex: none; background: #212328; border-bottom: 1px solid #34363c; }
+.wf-title { max-width: 32vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wf-stat, .wf-found { font-size: 12px; color: #a3a69f; white-space: nowrap; }
+.wf-path { display: inline-flex; gap: 6px; align-items: center; font-size: 12px; }
+.wf-gap { flex: 1; }
+#wf-view .btn { color: #eef0ea; background: rgba(255, 255, 255, .1); border-color: rgba(255, 255, 255, .22); box-shadow: none; }
+#wf-view .btn:hover { background: rgba(255, 255, 255, .2); color: #fff; }
+#wf-view .btn-accent { background: #ffc400; border-color: #ffc400; color: #121316; }
+#wf-view #wf-find { width: 200px; padding: 4px 10px; font-size: 12px; color: #eef0ea; background: #17181b; border: 1px solid #44474e; box-shadow: none; }
+#wf-view #wf-find::placeholder { color: #8b8e87; }
+.wf-tools .lb-pct { min-width: 42px; text-align: center; }
+.wf-main { flex: 1; min-height: 0; display: flex; }
+.wf-stage { flex: 1; min-width: 0; position: relative; overflow: hidden; cursor: grab; touch-action: none; }
+.wf-stage.panning { cursor: grabbing; }
+#wf-canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.wf-tip, .wf-auto { position: absolute; left: 14px; bottom: 10px; font-size: 12px; color: #a3a69f; pointer-events: none; text-shadow: 0 1px 3px #000; }
+.wf-auto { bottom: 30px; color: #ffd24a; }
+.wf-side { width: 340px; flex: none; overflow-y: auto; background: #212328; border-left: 1px solid #34363c; padding: 12px 14px 24px; font-size: 12.5px; user-select: text; }
+.wf-side-head { display: flex; gap: 8px; align-items: flex-start; }
+.wf-side-head b { flex: 1; min-width: 0; font-size: 14px; word-break: break-word; }
+.wf-side-type { color: #a3a69f; font: 11.5px var(--mono); margin: 4px 0 8px; word-break: break-all; }
+.wf-off { color: #d9a8ff; margin-bottom: 8px; }
+.wf-sect { margin: 14px 0 6px; font-weight: 700; border-bottom: 1px solid #3b3e45; padding-bottom: 4px; }
+.wf-kv { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding: 4px 0; }
+.wf-kv span { color: #a3a69f; flex: none; max-width: 50%; overflow-wrap: anywhere; }
+.wf-kv em { font-style: normal; flex: 1; min-width: 0; text-align: right; overflow-wrap: anywhere; }
+.wf-kv .btn { order: 3; opacity: .55; }
+.wf-kv:hover .btn { opacity: 1; }
+.wf-kv.fed em { color: #a3a69f; }
+.wf-kv.long .btn { order: 1; margin-left: auto; }
+.wf-kv.long em { order: 2; flex: 1 0 100%; text-align: left; white-space: pre-wrap; max-height: 260px; overflow-y: auto; background: #17181b; padding: 7px 9px; line-height: 1.6; }
+.wf-io { display: flex; align-items: center; gap: 7px; padding: 3px 0; }
+.wf-io i { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.wf-io span { color: #a3a69f; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.wf-jump { background: none; border: 0; padding: 0; color: #9fd3ff; font: inherit; text-align: right; cursor: pointer; }
+.wf-jump:hover { text-decoration: underline; }
+.wf-thumb { align-self: flex-start; max-width: 100%; max-height: 100%; min-height: 0; cursor: zoom-in; display: block; }
+#meta-wf-row { margin: 8px 0; }

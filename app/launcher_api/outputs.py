@@ -20,9 +20,10 @@ import model_favorites
 import output_index as oi
 import output_sources as osrc
 import diagnose as dg
+import workflow_view
 
 from launcher_api import library as api_library
-from launcher_api.common import APP_DIR, _fmt_size
+from launcher_api.common import APP_DIR, _fmt_size, _safe_size
 
 
 _SCAN_LOCK = threading.RLock()
@@ -380,7 +381,22 @@ def _api_outputs_detail(self, oid):
     d["size_text"] = _fmt_size(d["size"] or 0)
     d["time_text"] = datetime.fromtimestamp(d["mtime"] or 0).strftime("%Y-%m-%d %H:%M:%S")
     d["exists"] = bool(d["path"] and os.path.isfile(d["path"]))
+    d["has_workflow"] = bool(d["exists"] and d.get("kind") in ("image", "video")
+                             and workflow_view.has_workflow(d["path"], d.get("source") or ""))
     return {"ok": True, **d}
+
+
+def _api_outputs_workflow(self, oid):
+    """预览工作流：输出管理里的一张图 / 一段视频"""
+    from launcher_api import imageinfo
+    path, _mt = _outidx(self).path_of(int(oid))
+    if not path or not os.path.isfile(path):
+        return {"ok": False, "error": "文件已不存在（被移动或删除了）"}
+    try:
+        m = me.read_metadata(path, _safe_size(path))
+    except Exception as e:
+        return {"ok": False, "error": f"读取失败：{type(e).__name__}: {e}"}
+    return imageinfo.workflow_response(m)
 
 
 def _api_outputs_copy(self, oids):
@@ -603,6 +619,7 @@ API = {
     "outputs_query": _api_outputs_query,
     "outputs_facets": _api_outputs_facets,
     "outputs_detail": _api_outputs_detail,
+    "outputs_workflow": _api_outputs_workflow,
     "outputs_compare": _api_outputs_compare,
     "outputs_copy": _api_outputs_copy,
     "outputs_drag": _api_outputs_drag,

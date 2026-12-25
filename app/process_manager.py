@@ -438,6 +438,9 @@ class InstanceRunner:
         self.log_path = None         # 这一轮的输出写在哪个日志文件里（走管道时为 None，见 _popen）
         self.adopted = False         # 这一轮不是本次启动器启动的，是重启后接回来的
         self.stop_gen = None         # 哪一轮是用户点「停止」结束的
+        self.launch = None           # 这一轮怎么启动的 {root, cfg, comfy, safe}，启动失败时换稳妥参数重试用
+        self.retrying = False        # 正在换稳妥参数重新启动（旧进程已退、新进程还没起来）
+        self.start_lock = threading.RLock()
         self.watch_ports = []
         self.pre_pids = set()
         self.port = None             # 本轮实际使用/分配的端口（能确定时）
@@ -455,7 +458,7 @@ class InstanceRunner:
         return "ComfyUI" if self.is_comfy() else "WebUI"
 
     def running(self):
-        return bool(self.proc and self.proc.poll() is None)
+        return self.retrying or bool(self.proc and self.proc.poll() is None)
 
     def emit(self, type_, **data):
         self.api._emit("launch", type_, iid=self.iid, **data)
@@ -508,8 +511,11 @@ class InstanceRunner:
             pm = re.search(r":(\d+)", url.split("//", 1)[-1])
             if pm:
                 self.port = int(pm.group(1))
+        if self.launch and self.launch["safe"]:
+            text += "（这次用的是稳妥参数）"
         self.set_status("ready", text, url=url)
         self._remember()
+        self.api._spawn(self._note_launch_result, name="launch-result")
         # WebUI 是 webui.bat 再起 python：真正出图的进程要等端口起来才找得到，这时再补一次
         port = self.port
         self.api._spawn(lambda: proc_boost.boost_pid(find_listening_pid(port)), name="proc-boost")
@@ -727,6 +733,10 @@ class InstanceRunner:
 
     # ---------------------------------------------------------- 启动 ----
     def start(self, root, fix_overrides=False, kill_pid=0, rebuild_venv=False):
+        with self.start_lock:
+            return self._start(root, fix_overrides, kill_pid, rebuild_venv)
+
+    def _start(self, root, fix_overrides, kill_pid, rebuild_venv):
         if self.running():
             return {"ok": False, "error": f"{self.label()} 已在运行中"}
         # 先把上一轮代次作废：上一轮崩掉后它的读取线程可能正要做收尾
@@ -823,6 +833,16 @@ class InstanceRunner:
         if not comfy and cm.is_a1111(root):
             _mark_a1111_warned(self.api, root)   # 真正启动过才算提醒过；在提醒里点了取消，下次还提醒
 
+        self._begin(root, cfg, comfy)
+        return {"ok": True, "port": port}
+
+    def _begin(self, root, cfg, comfy, safe=None, expect=None):
+        """
+        进程已经起来了：开始这一轮的监视（读日志、探端口）。
+        safe：这一轮是换稳妥参数重试的，带上 {failed_cfg, dropped}；
+        expect：代次必须还是这个才接手（重试期间用户点了停止就不接），没接手返回 False。
+        """
+        port, log = self.port, self.log
         base = self._base_port()
         self.watch_ports = [port] if port else (
             [int(cfg["port"])] if str(cfg.get("port", "")).strip().isdigit()
@@ -836,15 +856,19 @@ class InstanceRunner:
         self.pre_pids = pre
 
         with self.lock:
+            if expect is not None and self.gen != expect:
+                return False
             self.gen += 1
             gen = self.gen
             self.opened = False
             self.url = None
+            self.launch = dict(safe or {}, root=root, cfg=cfg, comfy=comfy, safe=bool(safe))
 
         self.output_tail = ""
         self.fatal_hint = ""
         self.adopted = False
-        self.set_status("starting", f"启动中，等待 {self.label()} 输出监听地址...", url=None)
+        self.set_status("starting", (f"正在用稳妥参数重新启动，等待 {self.label()} 输出监听地址..." if safe else
+                                     f"启动中，等待 {self.label()} 输出监听地址..."), url=None)
         self._remember()
         self.emit("state", running=True)
         auto_open = self._auto_open(cfg, root)
@@ -852,7 +876,89 @@ class InstanceRunner:
             log("[启动器] WebUI 启动后会自己打开浏览器，启动器不再重复打开\n")
         self.api._spawn(lambda: self._reader(gen, auto_open, comfy), name=f"launch-reader-{self.iid}")
         self.api._spawn(lambda: self._port_watcher(gen, auto_open), name=f"launch-port-{self.iid}")
-        return {"ok": True, "port": port}
+        return True
+
+    # ---------------------------------------------------------- 启动失败：换稳妥参数再试一次 ----
+    def _safe_plan(self, gen, boot):
+        """这一轮还没就绪就退出了，要不要换稳妥参数再启动一次。返回 (配置, 去掉的参数) 或 None"""
+        cur = self.launch
+        if not cur or cur["safe"] or not self.gen_alive(gen):
+            return None
+        try:
+            import launch_tuning as lt
+            if not lt.worth_retry(boot) or (cur["comfy"] and _BIND_ERROR_RE.search(boot)):
+                return None
+            safe, dropped = lt.safe_cfg(cur["cfg"], cur["root"], boot)
+        except Exception as e:
+            self.log(f"[启动器] 准备稳妥参数失败: {e}\n")
+            return None
+        return (safe, dropped) if safe else None
+
+    def _retry_safe(self, gen, proc, plan, reason):
+        """换稳妥参数重新启动。返回 True = 已经接手（调用方不用再收尾）"""
+        safe, dropped = plan
+        with self.start_lock:
+            with self.lock:
+                if gen != self.gen or self.proc is not proc:
+                    return False
+                self.gen += 1
+                mine = self.gen
+                self.retrying = True
+                self.proc = None
+            cur = self.launch
+            try:
+                self.set_status("starting", "没启动起来，正在换成稳妥参数重试...")
+                self.log("\n[启动器] 没启动起来，可能是启动参数的问题：现在换成最稳妥的参数自动再试一次。"
+                         "端口、模型路径这些不变，你保存的设置也不会改\n")
+                if reason:
+                    self.log(f"[启动器] 这次的报错：{reason}\n")
+                if dropped:
+                    self.log(f"[启动器] 这次先不用的参数：{'  '.join(dropped)}\n")
+                if cur["comfy"]:
+                    res = self._spawn_comfy(cur["root"], safe, self.log)
+                else:
+                    res = self._spawn_forge(cur["root"], safe, self.log, False)
+                if not res.get("ok"):
+                    if self.gen_alive(mine):
+                        self.port = None
+                        self.log(f"[启动器] {res.get('error')}\n")
+                        self.set_status("stopped", "启动失败（原因见运行日志末尾）")
+                        self.emit("state", running=False)
+                    return True
+                if not self._begin(cur["root"], safe, cur["comfy"], expect=mine,
+                                   safe={"failed_cfg": cur["cfg"], "dropped": dropped}):
+                    self.kill_tree()              # 重启的这一小会儿里用户点了停止
+                    self.proc = None
+                return True
+            finally:
+                self.retrying = False
+
+    def _note_launch_result(self):
+        """启动成功了：稳妥参数起来的记一笔（自动加的参数以后不再加、高级选项里提醒），正常起来的把旧提醒去掉"""
+        cur = self.launch
+        if not cur:
+            return
+        try:
+            import launch_tuning as lt
+            old = self.cfg.get("safe_launch")
+            if cur["safe"]:
+                cfg, root = cur["failed_cfg"], cur["root"]
+                tuned, auto = lt.user_tuned(cfg), lt.auto_args(cfg, root)
+                rec = {"sig": lt.launch_sig(cfg, root), "block_auto": bool(auto),
+                       "dropped": "  ".join(cur["dropped"]) if tuned else ""}
+                self.log("\n[启动器] 已用稳妥参数启动成功。你保存的设置没有改，下次启动还是先用你的设置；"
+                         "想改可以去「高级选项」点「恢复默认参数」\n" if tuned else
+                         "\n[启动器] 已用稳妥参数启动成功。启动器自动加的加速参数在这台电脑上启动不了，"
+                         "以后不再自动加（更新 WebUI / ComfyUI 或环境之后会再试）\n" if auto else
+                         "\n[启动器] 已用稳妥参数启动成功\n")
+            elif isinstance(old, dict) and old.get("dropped"):
+                rec = dict(old, dropped="") if old.get("block_auto") else None
+            else:
+                return
+            if rec != old:
+                self.api.instance_config_update(self.iid, {"safe_launch": rec})
+        except Exception as e:
+            print(f"[启动参数] 记录启动结果失败：{type(e).__name__}: {e}", flush=True)
 
     def _popen(self, cmd, cwd, env):
         kw = {}
@@ -933,6 +1039,7 @@ class InstanceRunner:
         self.proc = proc
         self.log_path = path
         self.adopted = True
+        self.launch = None
         self.port = int(entry.get("port") or 0) or None
         self.watch_ports = [int(p) for p in entry.get("watch_ports") or []]
         self.pre_pids = set()
@@ -965,7 +1072,10 @@ class InstanceRunner:
             log("[启动器] 没在实例目录里检测到自带的 Python，临时用系统 PATH 里的 python。"
                 "如果启动报 No module named ...，多半是解释器不对：在「一键启动」页的"
                 "「Python 解释器」里填整合包自带的 python.exe 完整路径即可\n")
-        args = cm.build_comfy_args(cfg)
+        notes = []
+        args = cm.build_comfy_args(cfg, notes)
+        for n in notes:
+            log(n + "\n")
         cmd = [py.strip('"'), "-s", cm.COMFY_ENTRY] + args
         env = cm.build_comfy_env(cfg, root)
         log(f"[启动器] 正在启动 ComfyUI ...\n[启动器] 目录: {comfy_dir}\n")
@@ -1081,6 +1191,7 @@ class InstanceRunner:
             return
         url_re = _COMFY_URL_RE if comfy else _URL_RE
         startup_error = ""
+        boot = ""                    # 就绪之前的输出：判断启动失败是不是参数引起的
         try:
             while True:
                 # read1() 而非 read()：后者会攒满 4096 字节才返回，输出停顿时日志卡住不显示
@@ -1097,6 +1208,7 @@ class InstanceRunner:
                     with cc.device_scope(self.cfg.get("gpu_device_id")):   # 提示里说的是这个实例用的那张卡
                         self.fatal_hint = _fatal_hint_for(combined, self.cfg.get("gpu_backend") == "rocm")
                 if not self.url:
+                    boot = (boot + text)[-200_000:]
                     # 单独记住异常，免得长堆栈或 pause 把错误挤出 output_tail；
                     # 通用提示到退出才生成，让后续出现的 nms 等专门提示优先。
                     error = re.search(r"Traceback \(most recent call last\):|\b(?:\w*Error|ERROR)\b[^\r\n]*",
@@ -1130,7 +1242,20 @@ class InstanceRunner:
             # 还没就绪就被用户停掉：程序不是自己退出的，通用的「报错并退出」不成立；
             # 认得出来的致命错误（卡住没退、用户只好点停止）照常给说明
             user_stopped = self.stop_gen == gen
+            plan = None
+            if not was_ready and not user_stopped:
+                import launch_tuning as lt
+                # argparse 报的是小写的 error:，上面的正则认不出来
+                startup_error = lt.args_error(boot) or startup_error
+                # 有专门说明的致命错误（驱动、torch 之类）换参数救不了，不白试
+                if not self.fatal_hint and not manager_restart and (startup_error or rc != 0 or not comfy):
+                    plan = self._safe_plan(gen, boot)
             failed_start = not was_ready and bool(self.fatal_hint or (startup_error and not user_stopped))
+            if (not failed_start and not was_ready and not user_stopped and not manager_restart
+                    and self.launch and self.launch["safe"] and self.gen_alive(gen)):
+                failed_start = True       # 换了稳妥参数还是一声不吭地退出（返回码可能是 0），不能说成「正常退出」
+                self.fatal_hint = ("[启动器] 启动失败：程序没到能打开网页那一步就退出了，也没有打印报错。\n"
+                                   "  · 请查看上方完整日志；无法判断时请把日志发给维护者")
             if failed_start and not self.fatal_hint:
                 self.fatal_hint = (f"[启动器] 启动失败：程序在监听地址出现前报错并退出。\n"
                                    f"  · {startup_error}\n"
@@ -1140,7 +1265,14 @@ class InstanceRunner:
             pip_history.record_instance_async(
                 self.api, self.iid, f"{self.label()} 这次运行期间的变化（比如在 ComfyUI-Manager 里装节点时装的依赖）"
                 if comfy else f"{self.label()} 这次运行期间的变化（启动时补装的依赖、扩展自己装的包）")
+            if plan and self._retry_safe(gen, proc, plan, startup_error):
+                return
             if failed_start:
+                if self.launch and self.launch["safe"] and self.gen_alive(gen):
+                    import launch_tuning as lt
+                    self.log("[启动器] 换成稳妥参数也没启动起来，还有参数是这个版本不认的，按下面的报错改一下\n"
+                             if lt.args_error(boot) else
+                             "[启动器] 换成稳妥参数也没启动起来，多半不是启动参数的问题\n")
                 self.log(self.fatal_hint + "\n")
                 if "显卡驱动太旧" in self.fatal_hint:
                     try:

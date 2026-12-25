@@ -203,6 +203,49 @@ def index_bases(cfg, tag):
     return out
 
 
+def fetch_wheels(base, specs, pytag, log, progress=None, cancel=None):
+    """
+    从一个索引（带 cuda tag 的地址）把 specs 里的 wheel 都下到共享缓存，断点续传 + sha256 校验，
+    返回本地路径；缺一个就抛 PortableEnvError，由调用方换下一个索引。
+    """
+    # wheel 缓存放在启动器目录，所有实例共用（第二个实例不用再下 2GB 的 torch）
+    cache_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                             "launcher_data", "cache", "wheels")
+    os.makedirs(cache_dir, exist_ok=True)
+    downloads = []
+    for name, version in specs:
+        wheel_url, sha = _resolve_wheel(base, name, version, pytag, log)
+        if not wheel_url:
+            raise pe.PortableEnvError(
+                f"索引里找不到 {name}=={version} 的 {pytag}/win_amd64 wheel")
+        downloads.append((name, version, wheel_url, sha))
+    _log(log, "索引解析完成，开始下载 "
+              + "、".join(f"{n}=={v}" for n, v, _, _ in downloads))
+    paths = []
+    for name, version, wheel_url, sha in downloads:
+        fname = wheel_url.rsplit("/", 1)[-1]
+        # URL 里的 %2B 解码回 +，避免文件名和包名对不上
+        fname = fname.replace("%2B", "+").replace("%2b", "+")
+        dest = os.path.join(cache_dir, fname)
+        if not (os.path.exists(dest) and _sha256_ok(dest, sha)):
+            _log(log, f"下载 {fname} ...")
+            pe.download_file(wheel_url, dest, progress_cb=progress,
+                             cancel_flag=cancel, cfg=None, log_cb=log)
+            if not _sha256_ok(dest, sha):
+                # 校验失败：连 .part 一起删掉，否则换源重试时会从
+                # 上一个源的损坏断点继续追加，永远修不好
+                for p in (dest, dest + ".part"):
+                    try:
+                        os.remove(p)
+                    except OSError:
+                        pass
+                raise pe.PortableEnvError(f"{fname} 下载后 sha256 校验不符")
+        else:
+            _log(log, f"{fname} 已有缓存且校验通过，跳过下载")
+        paths.append(dest)
+    return paths
+
+
 def ensure_torch(root_dir, cfg, log, progress=None, cancel_event=None):
     """
     部署主流程调用：在 webui.bat 之前把 torch 装好。返回 True=已就绪
@@ -303,47 +346,12 @@ def _ensure_torch(root_dir, cfg, log, progress, cancel_event):
 
     bases = index_bases(cfg, tag)
 
-    # wheel 缓存放在启动器目录，所有实例共用（第二个实例不用再下 2GB 的 torch）
-    cache_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                             "launcher_data", "cache", "wheels")
-    os.makedirs(cache_dir, exist_ok=True)
-
     cancel = (lambda: cancel_event.is_set()) if cancel_event is not None else None
 
     for base in bases:
         try:
             _log(log, f"候选索引: {base}")
-            downloads = []
-            for name, version in specs:
-                wheel_url, sha = _resolve_wheel(base, name, version, pytag, log)
-                if not wheel_url:
-                    raise pe.PortableEnvError(
-                        f"索引里找不到 {name}=={version} 的 {pytag}/win_amd64 wheel")
-                downloads.append((name, version, wheel_url, sha))
-            _log(log, "索引解析完成，开始下载 "
-                      + "、".join(f"{n}=={v}" for n, v, _, _ in downloads))
-            paths = []
-            for name, version, wheel_url, sha in downloads:
-                fname = wheel_url.rsplit("/", 1)[-1]
-                # URL 里的 %2B 解码回 +，避免文件名和包名对不上
-                fname = fname.replace("%2B", "+").replace("%2b", "+")
-                dest = os.path.join(cache_dir, fname)
-                if not (os.path.exists(dest) and _sha256_ok(dest, sha)):
-                    _log(log, f"下载 {fname} ...")
-                    pe.download_file(wheel_url, dest, progress_cb=progress,
-                                     cancel_flag=cancel, cfg=None, log_cb=log)
-                    if not _sha256_ok(dest, sha):
-                        # 校验失败：连 .part 一起删掉，否则换源重试时会从
-                        # 上一个源的损坏断点继续追加，永远修不好
-                        for p in (dest, dest + ".part"):
-                            try:
-                                os.remove(p)
-                            except OSError:
-                                pass
-                        raise pe.PortableEnvError(f"{fname} 下载后 sha256 校验不符")
-                else:
-                    _log(log, f"{fname} 已有缓存且校验通过，跳过下载")
-                paths.append(dest)
+            paths = fetch_wheels(base, specs, pytag, log, progress, cancel)
             _log(log, "下载完成，本地安装到目标环境 ...")
             if _pip_install_local(python_exe, paths, cfg, log):
                 ok = all(_installed_version(python_exe, n) == v for n, v in want.items())

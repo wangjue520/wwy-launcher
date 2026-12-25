@@ -172,6 +172,7 @@ def _deploy_cfg_for(self, target, branch):
             cfg[k] = cm.DEFAULT_CONFIG.get(k)
     cfg["webui_branch"] = branch
     cfg["webui_root"] = target
+    cfg["smart_args"] = "off"      # 部署时的验证启动用最稳的参数，加速参数等正式启动再加
     # 网络检测缓存是上次运行写下的，机器可能换了网络环境（搬了地方、开关了
     # 代理）——部署前强制重新探测，否则可能一直用着过期的镜像判定
     cfg.pop("mirror_detected", None)
