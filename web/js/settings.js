@@ -134,11 +134,12 @@
     try {
       fillControls();
       $("#s-branch").value = editCfg.webui_branch || "neo2";
-      if (!$("#s-c-triton").value) $("#s-c-triton").value = "auto";   // 旧配置里没有这一项
+      ["#s-c-triton", "#s-smart"].forEach((q) => { if (!$(q).value) $(q).value = "auto"; });   // 旧配置里没有这一项
     } finally {
       building = false;
     }
     rebuildBranchDependent();
+    loadTorch();
     await loadTuning();
   }
 
@@ -200,11 +201,108 @@
     extraPresets = ok ? (r.presets || []) : [];
     renderChips();
     renderTuning(ok ? (r.hints || []) : []);
+    $("#s-sets").hidden = !(ok && r.sets);      // 仙宫云的实例不在本机，没法按本机显卡给推荐
+    const unknown = ok ? (r.unknown || []) : [];
+    $("#s-extra-unknown").hidden = !unknown.length;
+    $("#s-extra-unknown").textContent = unknown.length
+      ? `这个版本不认识这些参数，加上会启动失败：${unknown.join("  ")}` : "";
+    $("#s-set-undo").hidden = !(undoSet && undoSet.iid === editIid && !cloudTarget());
+  }
+
+  /* ---------- torch 版本（ComfyUI）：CUDA 12 版换成 CUDA 13 版，换完留着旧版 ---------- */
+  const TORCH_ASK = {
+    upgrade: ["换成 CUDA 13 版", (t) => `把这个环境的 torch 从 ${t.version} 换成 CUDA 13 版，要下载约 2 GB。\n\n` +
+      "旧版会先留着：装完会用显卡试算一次，不能用就自动换回来；能用但你觉得不好，也可以在这里换回去。\n\n模型、插件、图片都不受影响。", "开始更换"],
+    revert: ["换回旧版", (t) => `换回 torch ${t.old}，新装的 ${t.version} 会删掉。`, "换回旧版"],
+    clean: ["删掉旧版", (t) => `删掉留着的 torch ${t.old}，腾出约 ${t.gb} GB。删了就不能一键换回去了。`, "删掉"],
+  };
+
+  async function loadTorch() {
+    const iid = editIid;
+    let t = null;
+    if (!cloudTarget() && App.api.torch_status) {
+      try { const r = await App.api.torch_status(iid); t = r && r.ok !== false ? r.torch : null; } catch (e) { t = null; }
+      if (iid !== editIid || cloudTarget()) return;
+    }
+    $("#s-torch").hidden = !t;
+    if (!t) return;
+    $("#s-torch-ver").textContent = t.version;
+    $("#s-torch-text").textContent = t.state === "upgraded"
+      ? `已换成 CUDA 13 版。旧版 ${t.old} 还留着，占约 ${t.gb} GB；用着没问题就可以删掉。`
+      : t.state === "driver"
+        ? `这是 CUDA 12 版，跑 int8 / ConvRot 等量化模型会慢一截。换成 CUDA 13 版之前，要先把显卡驱动升级到 ${t.need} 以上。`
+        : "这是 CUDA 12 版，跑 int8 / ConvRot 等量化模型会慢一截（RTX 4090 D 实测：MOSS int8 每张 9.1 秒，换成 CUDA 13 版后 6.1 秒）。";
+    const btns = t.state === "upgraded" ? [["revert", "换回旧版"], ["clean", "删掉旧版"]] : t.state === "old" ? [["upgrade", "一键换成 CUDA 13 版"]] : [];
+    const box = $("#s-torch-btns");
+    box.innerHTML = btns.map(([id, label]) => `<button type="button" class="btn btn-xs" data-torch="${id}">${label}</button>`).join("");
+    box.querySelectorAll("[data-torch]").forEach((b) => b.addEventListener("click", () => torchAction(iid, b.dataset.torch, t)));
+  }
+
+  async function torchAction(iid, action, t) {
+    const [title, text, okLabel] = TORCH_ASK[action];
+    if (!(await App.confirm(title, text(t), okLabel, action === "clean")) || iid !== editIid) return;
+    let r = null;
+    try { r = await App.api.torch_action(iid, action); } catch (e) { r = { ok: false, error: e.message }; }
+    if (!r || r.ok === false) { App.toast((r && r.error) || "没能开始", "error", 6000); return; }
+    if (action === "upgrade") App.showPage("deploy");     // 下载进度和日志都在那一页
+  }
+
+  /* ---------- 应用推荐参数 / 恢复默认参数 ---------- */
+  let undoSet = null;       // 上一次点按钮之前的值：{iid, values}
+
+  const argLines = (list) => list.map((a) => `<code>${App.esc(a)}</code>`).join("<br>");
+
+  async function applySet(kind) {
+    const iid = editIid;
+    let r = null;
+    try { r = await tuningGet(iid); } catch (e) { r = null; }
+    const set = r && r.ok !== false && r.sets && r.sets[kind];
+    if (!set) { App.toast((r && r.error) || "读取启动参数失败", "error"); return; }
+    if (!Object.keys(set.changes).length) {
+      App.toast(kind === "recommended" ? "已经是推荐参数了" : "已经是默认参数了", "ok");
+      return;
+    }
+    const parts = [`<p>${kind === "recommended"
+      ? "改掉会拖慢出图的设置，加上适合你这台电脑的加速参数。你加的其他参数不动。"
+      : "性能参数全部回到刚装好的样子，由启动器自动判断。端口、模型路径、登录这些不动。"}</p>`];
+    if (set.added.length) parts.push(`<p>会加上：</p><p>${argLines(set.added)}</p>`);
+    if (set.removed.length) parts.push(`<p>会去掉：</p><p>${argLines(set.removed)}</p>`);
+    const v = await App.modal(kind === "recommended" ? "应用推荐参数" : "恢复默认参数", parts.join(""), [
+      { id: "ok", label: "确定", kind: "primary" }, { id: "cancel", label: "取消" }]);
+    if (v !== "ok" || iid !== editIid) return;
+    const before = {};
+    Object.keys(set.changes).forEach((k) => { before[k] = editCfg[k] == null ? null : editCfg[k]; });
+    if (await writeSet(iid, set.changes)) {
+      undoSet = { iid, values: before };
+      await loadInstance();
+      App.toast("已保存，下次启动生效", "ok");
+    }
+  }
+
+  async function writeSet(iid, values) {
+    const r = await cfgUpdate(iid, values);
+    if (r && r.ok === false) { App.toast(r.error || "配置保存失败", "error"); return false; }
+    if (editingIsActive()) {
+      Object.assign(App.cfg, values);
+      if (r && r.cmd_args != null) App.refreshCmdPreview(r.cmd_args);
+    }
+    return true;
+  }
+
+  async function undoLastSet() {
+    const u = undoSet;
+    if (!u || u.iid !== editIid) return;
+    if (await writeSet(u.iid, u.values)) {
+      undoSet = null;
+      await loadInstance();
+      App.toast("已撤销", "ok");
+    }
   }
 
   async function saveKey(el) {
     const key = el.dataset.cfg;
     const val = controlValue(el);
+    undoSet = null;               // 又手动改过了，撤销回去会盖掉这次的修改
     editCfg[key] = val;
     if (editingIsActive()) App.cfg[key] = val;
     try {
@@ -524,6 +622,9 @@
         });
       });
       $("#s-extra").addEventListener("input", syncChips);
+      $("#s-set-recommended").addEventListener("click", () => applySet("recommended"));
+      $("#s-set-default").addEventListener("click", () => applySet("default"));
+      $("#s-set-undo").addEventListener("click", undoLastSet);
       $("#s-extra-chips").addEventListener("click", (e) => {
         const b = e.target.closest(".arg-chip");
         if (b) toggleChip(b.dataset.arg);
@@ -687,6 +788,7 @@
       $("#s-proxy-save").addEventListener("click", saveProxy);
       $("#s-proxy-on").addEventListener("change", saveProxy);
       $("#s-proxy-auto").addEventListener("change", saveProxyAuto);
+      App.on("deploy", "torch_done", () => loadTorch());
       App.on("settings", "proxy_status", (e) => {
         $("#s-proxy-auto").checked = e.auto !== false;
         proxyStatus(e.status, e.using ? "ok" : "");

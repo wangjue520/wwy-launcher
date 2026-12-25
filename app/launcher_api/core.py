@@ -29,6 +29,7 @@ from launcher_api import perf as api_perf
 from launcher_api import diag as api_diag
 from launcher_api import link as api_link
 from launcher_api import labs as api_labs
+from launcher_api import torchup as api_torchup
 from launcher_api.common import APP_DIR, DEPLOY_BRANCH_OPTIONS, _preview_reset_dir, SETTINGS_BRANCH_OPTIONS
 
 
@@ -549,7 +550,7 @@ class LauncherApi:
         return {
             "ok": True,
             "config": self.cfg,
-            "cmd_args": cm.build_commandline_args(self.cfg),
+            "cmd_args": cm.shown_args(self.cfg),
             "is_windows": os.name == "nt",
             "launch": self.launch_status(),
             "instances": api_instances._instances_payload(self),
@@ -582,7 +583,7 @@ class LauncherApi:
                     pass
             if fixed:
                 self._emit("instances", "changed")
-        return {"ok": True, "cmd_args": cm.build_commandline_args(self.cfg),
+        return {"ok": True, "cmd_args": cm.shown_args(self.cfg),
                 "kind_fixed": bool(fixed)}
 
     def _reconcile_kinds(self, only=None):
@@ -601,7 +602,7 @@ class LauncherApi:
         return fixed
 
     def get_cmd_args(self):
-        return {"ok": True, "cmd_args": cm.build_commandline_args(self.cfg)}
+        return {"ok": True, "cmd_args": cm.shown_args(self.cfg)}
 
     def _settings_schema(self):
         def opts(table):
@@ -654,10 +655,10 @@ class LauncherApi:
         try:
             import webview
             types = ("图片文件 (*.png;*.jpg;*.jpeg;*.webp;*.bmp)", "所有文件 (*.*)")
-            if video:   # 图片信息页：也能选 Forge Neo / H3 / ComfyUI 生成的视频
-                types = ("图片和视频 (*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.mp4;*.mkv;*.webm;*.mov)",
+            if video:   # 图片信息页：也能选 Forge Neo / H3 / ComfyUI 生成的视频、ComfyUI 工作流
+                types = ("图片、视频和工作流 (*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.mp4;*.mkv;*.webm;*.mov;*.json)",
                          "图片文件 (*.png;*.jpg;*.jpeg;*.webp;*.bmp)",
-                         "视频文件 (*.mp4;*.mkv;*.webm;*.mov)", "所有文件 (*.*)")
+                         "视频文件 (*.mp4;*.mkv;*.webm;*.mov)", "ComfyUI 工作流 (*.json)", "所有文件 (*.*)")
             res = self._window.create_file_dialog(
                 webview.OPEN_DIALOG, allow_multiple=multiple, file_types=self._tr_types(types))
             return {"ok": True, "paths": list(res) if res else []}
@@ -746,6 +747,27 @@ class LauncherApi:
         if api_trainer._trainer_managed(self):
             names.append("LoRA 训练器")
         self._emit("app", "confirm_exit", names=names)
+
+    # 藏掉系统标题栏后，页面自己的窗口按钮和拖动（window_frame.py）。预览 / 测试环境没有窗口就都不可用
+    _frame = None
+
+    def win_state(self):
+        return self._frame.state() if self._frame else {"ok": True, "available": False, "on": False}
+
+    def win_ready(self):
+        return self._frame.page_ready() if self._frame else self.win_state()
+
+    def win_command(self, name):
+        return self._frame.command(str(name)) if self._frame else {"ok": False, "error": "没有窗口"}
+
+    def win_drag(self, where="caption"):
+        return self._frame.drag(str(where)) if self._frame else {"ok": False}
+
+    def win_titlebar(self, show):
+        """启动器设置里的开关：show=True 用回系统标题栏"""
+        self.cfg["hide_titlebar"] = not show
+        cm.save_config(self.cfg)
+        return self._frame.set_enabled(not show) if self._frame else self.win_state()
 
     def exit_app(self, kill_webui=True):
         if kill_webui:
@@ -841,6 +863,9 @@ class LauncherApi:
         return self._runner(iid).precheck(root)
 
     def launch_start(self, root, fix_overrides=False, kill_pid=0, iid=None, rebuild_venv=False):
+        why = api_torchup._launch_blocked(self, iid)
+        if why:
+            return {"ok": False, "error": why}
         r = self._runner(iid)
         r.remote_started = api_link._link_from_remote(self)
         return r.start(root, fix_overrides, kill_pid, rebuild_venv)

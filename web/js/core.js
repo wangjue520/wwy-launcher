@@ -327,6 +327,7 @@
   App.deployText = function () {
     const d = App.deploy;
     if (!d.running) return "";
+    if (d.action === "torch") return "正在更换 torch";
     return d.action === "gpu" ? "正在切换显卡环境" : `正在部署 ${d.label || ""}`.trim();
   };
   let lastGlobal = { state: "idle", text: "未启动" };
@@ -624,7 +625,7 @@
     "drop_debug", "handle_dropped_paths", "launcher_check_update", "launcher_update", "launcher_restart",
     "choose_files", "choose_images", "page_browser_get", "page_browser_set", "page_browser_pick", "log_frontend", "activity_entries", "activity_clear", "activity_open"]);
   // 图片反推 / 图片信息：处理的是这台电脑上的图片，整页在本机跑（模型、设置、选文件夹、定位文件都是本机的）
-  const LOCAL_PREFIX = ["wd14_", "caption_", "meta_"];
+  const LOCAL_PREFIX = ["wd14_", "caption_", "meta_", "win_"];
   const LOCAL_PAGES = new Set(["wd14", "meta"]);
   const LOCAL_ON_PAGE = new Set(["choose_directory", "reveal_image", "reveal_in_explorer"]);
   function makeRemoteApi(local) {

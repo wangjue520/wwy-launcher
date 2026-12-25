@@ -118,6 +118,7 @@
 
     $("#meta-scan").disabled = true;
     $("#meta-download").disabled = true;
+    $("#meta-wf-row").hidden = true;
     ["#meta-copy-prompt", "#meta-copy-neg", "#meta-copy-all", "#meta-send-webui", "#meta-send-comfy"]
       .forEach((s) => ($(s).disabled = true));
   }
@@ -140,6 +141,36 @@
     drop.appendChild(el);
   }
 
+  /* ================= 工作流 .json ================= */
+
+  function openWorkflow() {
+    const name = cur.name || cur.path.split(/[\\/]/).pop() || "工作流";
+    App.workflow.open({ title: name, load: () => App.api.meta_workflow(), send: { from: "meta", name: cur.name || "" } });
+  }
+
+  // 工作流文件没有画面可看，预览区就画它的节点图，点一下放大看
+  async function showWorkflowThumb(my) {
+    let r;
+    try { r = await App.api.meta_workflow(); } catch (e) { return; }
+    if (my !== seq || !r || !r.ok) return;
+    const cv = document.createElement("canvas");
+    cv.width = 900; cv.height = 640; cv.className = "wf-thumb"; cv.title = "点击预览工作流";
+    App.workflow.thumb(cv, r.view);
+    cv.addEventListener("click", openWorkflow);
+    $("#meta-drop").replaceChildren(cv);
+  }
+
+  /* 拖进来的 .json：和 meta_engine.reader.parse_workflow_json 一样分三种写法，整理成图片文字块的样子再送后端 */
+  async function readJson(file) {
+    const d = JSON.parse(await file.text());
+    const info = {}, put = (k, v) => { if (v) info[k] = typeof v === "string" ? v : JSON.stringify(v); };
+    if (d && (d.prompt || d.workflow)) { put("prompt", d.prompt); put("workflow", d.workflow); }
+    else if (d && Array.isArray(d.nodes)) put("workflow", d);
+    else if (d && Object.values(d).some((v) => v && v.class_type)) put("prompt", d);
+    else return null;
+    return { info, width: 0, height: 0, format: "JSON" };
+  }
+
   /* ================= 主流程：从 File 对象打开 ================= */
 
   async function openFile(file, knownPath) {
@@ -152,13 +183,17 @@
     cur.objectUrl = URL.createObjectURL(file);
     cur.name = file.name || "";
     cur.path = knownPath || "";
-    const isVideo = window.ImgContainer.isVideoFile(file);
-    showPreview(cur.objectUrl, isVideo);
+    const isVideo = window.ImgContainer.isVideoFile(file), isJson = /\.json$/i.test(cur.name);
+    if (!isJson) showPreview(cur.objectUrl, isVideo);
     $("#meta-file").textContent = knownPath || file.name;
     mark("预览");
 
     let container;
-    if (isVideo) {
+    if (isJson) {
+      try { container = await readJson(file); } catch (e) { container = null; }
+      if (my !== seq) return;
+      if (!container) { resetPage(); App.toast("这个 .json 不是 ComfyUI 工作流", "error"); return; }
+    } else if (isVideo) {
       // 视频（Forge Neo / H3 / ComfyUI）：只按需读容器头和 moov / Tags 那几 KB，
       // 几百 MB 的视频也不会整个读进内存
       try { container = await window.ImgContainer.readVideo(file); }
@@ -232,6 +267,8 @@
     if (r.path) cur.path = r.path;
 
     renderBadge(r);
+    $("#meta-wf-row").hidden = !r.has_workflow;
+    if (r.has_workflow && /\.json$/i.test(cur.name || cur.path)) showWorkflowThumb(seq);
     $("#meta-prompt").value = r.prompt || "";
     $("#meta-neg").value = r.negative || "";
     $("#meta-settings tbody").innerHTML = (r.rows || [])
@@ -278,7 +315,8 @@
     applyResult(r);
 
     // 走这条路时浏览器手里没有 File，只能让后端给个可引用的地址
-    if (r.preview) {
+    if (/\.json$/i.test(path)) { /* 工作流文件：预览区画节点图，见 showWorkflowThumb */ }
+    else if (r.preview) {
       showPreview(r.preview, /\.(mp4|m4v|mov|mkv|webm)$/i.test(r.preview.split("?")[0]));
     } else {
       $("#meta-drop").innerHTML = "<span>（无法预览这个格式）</span>";
@@ -822,6 +860,7 @@
       });
       $("#meta-send-webui").addEventListener("click", (e) =>
         App.sendTo("webui", { from: "meta", name: cur.name || "" }, e.currentTarget));
+      $("#meta-workflow").addEventListener("click", openWorkflow);
       $("#meta-send-comfy").addEventListener("click", (e) =>
         App.sendTo("comfy", { from: "meta", name: cur.name || "" }, e.currentTarget));
 

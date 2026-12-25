@@ -876,6 +876,7 @@
     const isModel = d.kind === "model";
     $("#od-lib").hidden = !isModel || !d.exists;
     $("#od-lib").disabled = false; $("#od-lib").textContent = "放进模型库"; $("#od-lib").classList.add("btn-accent");
+    $("#od-workflow").hidden = !d.has_workflow;
     ["#od-meta", "#od-caption", "#od-send-webui", "#od-send-comfy"].forEach((k) => { $(k).hidden = isModel; });
     const mediaImg = media.querySelector("img");
     if (mediaImg) {   // 点图片放大浏览；拖出去 = 复制一份原图
@@ -1438,6 +1439,11 @@
         detail && App.sendTo("webui", { from: "output", id: detail.id }, e.currentTarget));
       $("#od-send-comfy").addEventListener("click", (e) =>
         detail && App.sendTo("comfy", { from: "output", id: detail.id }, e.currentTarget));
+      $("#od-workflow").addEventListener("click", () => {
+        if (!detail) return;
+        const id = detail.id;
+        App.workflow.open({ title: detail.name, load: () => App.api.outputs_workflow(id), send: { from: "output", id } });
+      });
       $("#od-meta").addEventListener("click", () => {
         if (!detail || !App.pages.meta) return;
         const p = detail.path;
@@ -1460,7 +1466,7 @@
       // 点详情抽屉外任意处退出（点网格里的图是切换/选择，不算退出；放大浏览层和弹窗也不算）
       document.addEventListener("click", (e) => {
         if (App.currentPage !== "outputs" || $("#out-detail").hidden) return;
-        if (e.target.closest("#out-detail, #lightbox, #out-compare, #out-selbar, #modal-mask, .oc")) return;
+        if (e.target.closest("#out-detail, #lightbox, #wf-view, #out-compare, #out-selbar, #modal-mask, .oc")) return;
         closeDetail();
       });
 

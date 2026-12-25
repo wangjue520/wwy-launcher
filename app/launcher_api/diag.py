@@ -778,7 +778,7 @@ def _tk_restart(self, iid, cancel, step):
             return False, "已停止接管"
         if r.state == "ready":
             break
-        if r.state == "stopped" or not r.running():
+        if r.state == "stopped":        # 进程退出后可能在换稳妥参数重试，状态没变成 stopped 就继续等
             return False, r.status_text or "进程退出了"
     else:
         return False, f"等了 {_TK_READY_TIMEOUT // 60} 分钟还没起来"

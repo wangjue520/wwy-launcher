@@ -34,10 +34,11 @@ BACKEND_FILES = [
     "app/adetailer_models.py", "app/h3_models.py", "app/plugin_registry.py",
     # 打开网页用的浏览器、自动代理的状态文字、模型分段下载的日志
     "app/browser_open.py", "app/proxy_manager.py", "app/fast_download.py",
+    "app/torch_upgrade.py",
 ] + [f"app/launcher_api/{m}.py" for m in (
     "core", "common", "instances", "outputs", "models", "library", "civitai", "wd14", "trainer", "labs",
     "link", "versions", "browser", "h3", "send", "imageinfo", "catalog", "selfupdate", "perf", "plugins",
-    "pack", "vlm", "pagebrowser")]
+    "pack", "vlm", "pagebrowser", "torchup")]
 JSON_FILES = ["app/model_catalog.json"]   # 「常用模型一键下载」目录里的说明文字
 
 HAN = re.compile(r"[\u3400-\u9fff]")

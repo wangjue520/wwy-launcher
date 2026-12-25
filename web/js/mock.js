@@ -32,6 +32,28 @@
   const ok = (v) => new Promise((r) => setTimeout(() => r(v), 60));
   const mockMcols = { next: 2, collections: [{ id: 1, name: "常用（演示）", count: 1 }], member: { m2: [1] } };
 
+  // 工作流预览的假数据（结构见 app/workflow_view.py）
+  const mockView = () => {
+    const io = (...a) => a.map(([name, type, widget]) => (widget ? { name, type, widget: name } : { name, type }));
+    const n = (id, type, title, x, y, w, h, inputs, outputs, widgets, more) =>
+      Object.assign({ id, type, title, x, y, w, h, mode: 0, inputs: io(...inputs), outputs: io(...outputs), widgets }, more);
+    return { auto: false, stats: { nodes: 8, off: 1, subgraphs: 0, links: 9 }, scopes: { "": { title: "",
+      groups: [{ title: "模型", x: -20, y: -80, w: 340, h: 420, color: "#3f789e", font: 24 }, { title: "提示词", x: 350, y: -80, w: 440, h: 560, color: "#8A8", font: 24 }],
+      nodes: [
+        n("4", "CheckpointLoaderSimple", "底模", 0, 0, 300, 110, [], [["MODEL", "MODEL"], ["CLIP", "CLIP"], ["VAE", "VAE"]], [["ckpt_name", "demo_model.safetensors"]]),
+        n("10", "LoraLoader", "", 0, 180, 300, 140, [["model", "MODEL"], ["clip", "CLIP"]], [["MODEL", "MODEL"], ["CLIP", "CLIP"]], [["lora_name", "demoStyle.safetensors"], ["strength_model", "0.8"], ["strength_clip", "1"]], { mode: 4 }),
+        n("6", "CLIPTextEncode", "正向", 370, 0, 400, 180, [["clip", "CLIP"]], [["CONDITIONING", "CONDITIONING"]], [["text", "masterpiece, best quality, 1girl, silver hair, school uniform, cherry blossoms, wind, looking at viewer"]], { color: "#232", bg: "#353" }),
+        n("7", "CLIPTextEncode", "负向", 370, 250, 400, 180, [["clip", "CLIP"]], [["CONDITIONING", "CONDITIONING"]], [["text", "lowres, bad anatomy, bad hands, text, watermark, worst quality"]], { color: "#322", bg: "#533" }),
+        n("5", "EmptyLatentImage", "尺寸", 370, 520, 260, 110, [], [["LATENT", "LATENT"]], [["width", "832"], ["height", "1216"], ["batch_size", "1"]]),
+        n("3", "KSampler", "", 850, 0, 300, 270, [["model", "MODEL"], ["positive", "CONDITIONING"], ["negative", "CONDITIONING"], ["latent_image", "LATENT"]], [["LATENT", "LATENT"]],
+          [["seed", "1234567890"], ["control_after_generate", "randomize"], ["steps", "28"], ["cfg", "6"], ["sampler_name", "euler_ancestral"], ["scheduler", "normal"], ["denoise", "1"]]),
+        n("8", "VAEDecode", "", 1210, 0, 200, 50, [["samples", "LATENT"], ["vae", "VAE"]], [["IMAGE", "IMAGE"]], []),
+        n("9", "SaveImage", "保存", 1210, 130, 300, 300, [["images", "IMAGE"]], [], [["filename_prefix", "demo"]]),
+      ],
+      links: [["4", 0, "10", 0, "MODEL"], ["4", 1, "10", 1, "CLIP"], ["10", 0, "3", 0, "MODEL"], ["10", 1, "6", 0, "CLIP"], ["10", 1, "7", 0, "CLIP"],
+        ["6", 0, "3", 1, "CONDITIONING"], ["7", 0, "3", 2, "CONDITIONING"], ["5", 0, "3", 3, "LATENT"], ["3", 0, "8", 0, "LATENT"], ["4", 2, "8", 1, "VAE"], ["8", 0, "9", 0, "IMAGE"]] } } };
+  };
+
   const mockConfig = {
     ui_theme: (/[?&]theme=([\w-]+)/.exec(location.search) || [])[1] || "auto",
     webui_root: "",
@@ -309,7 +331,17 @@
       launch_tuning: () => ok({ ok: true, iid: "demo",
         hints: [{ id: "fp32", text: "精度选了「全部使用 FP32」：更慢、显存占用翻倍。只有出黑图时才需要它。", fix: { precision_mode: "auto" }, fix_label: "改回自动" }],
         presets: [{ arg: "--enable-triton-backend", label: "量化模型 Triton 加速", title: "int8 / ConvRot 等量化模型走 Triton 内核" },
-          { arg: "--preview-method auto", label: "采样时显示预览", title: "采样过程中在节点上显示预览图" }] }),
+          { arg: "--preview-method auto", label: "采样时显示预览", title: "采样过程中在节点上显示预览图" }],
+        sets: { recommended: { changes: { precision_mode: "auto", extra_args: "--enable-triton-backend" }, removed: ["--force-fp32"], added: ["--enable-triton-backend"] },
+          default: { changes: { precision_mode: "auto" }, removed: ["--force-fp32"], added: [] } },
+        unknown: [] }),
+      torch_status: () => ok({ ok: true, torch: window.__mockTorch === undefined ? { state: "old", version: "2.11.0+cu128" } : window.__mockTorch }),
+      torch_action: (iid, action) => {
+        window.__mockTorch = action === "upgrade" ? { state: "upgraded", version: "2.11.0+cu130", old: "2.11.0+cu128", gb: 4.3 }
+          : action === "revert" ? { state: "old", version: "2.11.0+cu128" } : null;
+        setTimeout(() => window.App.onEvent({ scope: "deploy", type: "torch_done", ok: true, action, iid, text: "torch 已换成 2.11.0+cu130" }), 600);
+        return ok({ ok: true });
+      },
       launch_env_detect: () => ok({ python: "", git: "" }),
       launch_precheck: () => ok({ ok: false, issues: [{ level: "error", text: "预览模式：未连接后端，无法检测" }] }),
       choose_directory: () => ok({ ok: true, path: "" }),
@@ -523,8 +555,16 @@
         file_info: "1408×960　·　PNG　·　1512 KB", has_meta: true, from_sidecar: false,
         prompt: "（预览环境假数据）masterpiece, 1girl", negative: "lowres",
         rows: [["步数","28"],["采样器","DPM++ 2M"],["种子","1234567890"]],
-        loras: [], characters: [], civitai: [], raw_text: "", refs_count: 0,
+        loras: [], characters: [], civitai: [], raw_text: "", refs_count: 0, has_workflow: true,
         timing: { parse: 0.4, mode: "前端直读" } }),
+      // ?frame=1：看藏掉系统标题栏之后的样子
+      win_state: () => ok({ ok: true, available: /[?&]frame=1/.test(location.search), on: true, native_drag: true, zoomed: false }),
+      win_ready: () => ok({ ok: true, available: true, on: true, native_drag: true, zoomed: false }),
+      win_titlebar: (show) => ok({ ok: true, available: true, on: !show, native_drag: true, zoomed: false }),
+      win_command: () => ok({ ok: true }),
+      win_drag: () => ok({ ok: true }),
+      meta_workflow: () => ok({ ok: true, view: mockView() }),
+      outputs_workflow: () => ok({ ok: true, view: mockView() }),
       meta_deep: () => ok({ ok: true, has_meta: false }),
       meta_ai_analyze: () => ok({ ok: true, model: "（预览）", result: {
         by: "预览环境假数据", summary: "（预览环境假数据）SDXL 文生图，一次采样后做 1.5 倍高清修复。",
@@ -675,7 +715,7 @@
       },
       outputs_facets: () => ok({ ok: true, kinds: { image: 230 }, chars: [], loras: [], models: [], tags: [] }),
       outputs_collections: () => ok({ ok: true, collections: [] }),
-      outputs_detail: (id) => ok({ ok: true, id, name: `demo_${id}.png`, path: `D:\\AI\\ComfyUI\\output\\demo_${id}.png`,
+      outputs_detail: (id) => ok({ ok: true, has_workflow: true, id, name: `demo_${id}.png`, path: `D:\\AI\\ComfyUI\\output\\demo_${id}.png`,
         kind: "image", width: 1024, height: 1024, size: 1520000, mtime: 1760000000, prompt: "1girl, solo, masterpiece, best quality, looking at viewer",
         negative: "lowres, bad hands", model: "ponyDiffusionV6", seed: "123456", sampler: "Euler a", source: "ComfyUI",
         exists: true, time_text: "2026-10-13 21:40", size_text: "1.45 MB", chars: ["hatsune_miku"],

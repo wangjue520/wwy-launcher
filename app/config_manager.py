@@ -106,8 +106,12 @@ DEFAULT_CONFIG = {
     "comfy_sage": False,          # --use-sage-attention
     "comfy_flash": False,         # --use-flash-attention
     "comfy_fast": False,          # --fast
-    # --enable-triton-backend：auto=环境里装了 triton 且本体认这个参数就加（量化模型不加，出图时间是 2 倍多）/ on / off
+    # --enable-triton-backend：auto=装了 triton、torch 是 CUDA 12 版、本体认这个参数就加（量化模型不加会慢很多）/ on / off
     "comfy_triton_backend": "auto",
+    # Forge Neo 的智能加速参数：auto=没改过性能参数时按显卡和环境自动加 / off，见 launch_tuning.smart_args
+    "smart_args": "auto",
+    # 上次自己的参数没启动起来、换稳妥参数才起来的记录 {sig, block_auto, dropped}，见 launch_tuning.auto_blocked
+    "safe_launch": None,
     # 原启动脚本（run_nvidia_gpu.bat / webui-user.bat）里的加速参数搬过没有，见 launch_tuning.on_launch
     "launch_args_migrated": False,
     "comfy_enable_manager": True,  # 装了内置 ComfyUI-Manager 依赖时自动加 --enable-manager
@@ -128,6 +132,7 @@ DEFAULT_CONFIG = {
     # 界面风格（web/js/themes.js 的注册表，含开屏变体）。"auto" = 还没选过：
     # 首次启动时按系统的深 / 浅色模式定成 terminal-dark / terminal（见 resolve_ui_theme）
     "ui_theme": "auto",
+    "hide_titlebar": True,        # 藏掉系统标题栏，窗口按钮放进页面右上角（window_frame.py）
     # 界面语言：zh-CN（原文）/ zh-TW / en / ja。"auto" = 还没定过：首次启动按 Windows 界面语言定好并存盘
     # （见 resolve_ui_language）；ui_language_source 记来源：system = 自动判断的，user = 用户在设置里选的
     "ui_language": "auto",
@@ -179,8 +184,8 @@ INSTANCE_KEYS = (
     "info_reserved_vram_gb", "info_shared_vram_fallback", "info_model_hash_calc",
     "reserve_vram_gb", "unet_precision", "vae_precision", "text_enc_precision",
     "attention_impl", "fast_fp16", "pin_shared_memory", "expandable_segments",
-    "comfy_sage", "comfy_flash", "comfy_fast", "comfy_triton_backend", "launch_args_migrated",
-    "gpu_backend", "amd_gfx",
+    "comfy_sage", "comfy_flash", "comfy_fast", "comfy_triton_backend", "smart_args", "safe_launch",
+    "launch_args_migrated", "gpu_backend", "amd_gfx",
 )
 
 KIND_LABELS = {"comfyui": "ComfyUI", "neo2": "Forge Neo", "neo": "Forge Neo",
@@ -1539,8 +1544,8 @@ def comfy_python(cfg, root):
     return comfy_layout(root)[1] or ""
 
 
-def build_comfy_args(cfg):
-    """ComfyUI 的 main.py 参数（列表）"""
+def build_comfy_args(cfg, notes=None):
+    """ComfyUI 的 main.py 参数（列表）。这份 ComfyUI 不认识的启动器参数会去掉（notes 收集提示）"""
     args = []
     if cfg.get("enable_listen"):
         args += ["--listen", "0.0.0.0"]
@@ -1576,6 +1581,7 @@ def build_comfy_args(cfg):
             args.append(triton)
     except Exception:
         pass
+    args = _drop_unsupported_comfy(args, cfg, notes)
     if cfg.get("autolaunch") and not _launcher_opens_pages(cfg):
         args.append("--auto-launch")
     # 内置 ComfyUI-Manager：依赖装好了（pip 包 comfyui_manager 在）就自动启用。
@@ -1708,6 +1714,25 @@ def _drop_unsupported(args, root_dir, notes):
     return kept
 
 
+def _drop_unsupported_comfy(args, cfg, notes):
+    """同上，ComfyUI 版：新版删掉了 --normalvram，照旧加上会直接启动失败"""
+    import launch_tuning
+    declared = launch_tuning.program_flags(cfg, (cfg.get("webui_root") or "").strip())
+    if declared is None:
+        return args
+    managed = _managed_flags() | {"--use-sage-attention", "--use-flash-attention", "--fast"}
+    kept, skip = [], False
+    for item in args:
+        if item.startswith("--"):
+            skip = item in managed and item not in declared
+            if skip and notes is not None:
+                notes.append(f"[启动器] 当前 ComfyUI 版本不支持 {item}（上游已删除或改名），本次启动已自动去掉；"
+                             "可以在「高级选项」里换一个设置。")
+        if not skip:
+            kept.append(item)
+    return kept
+
+
 def _launcher_opens_pages(cfg):
     """设置里指定了浏览器 / 内置浏览器时，页面由启动器来开，WebUI / ComfyUI 自己的自动打开要关掉"""
     try:
@@ -1754,11 +1779,20 @@ def webui_opens_browser(cfg, root_dir):
     return False
 
 
+def shown_args(cfg):
+    """界面上显示的启动参数：和真正启动时用的一样（包括启动器自动加的、这个版本不认识而去掉的）"""
+    root = (cfg.get("webui_root") or "").strip()
+    try:
+        return build_commandline_args(cfg, root if root and os.path.isdir(root) else None)
+    except Exception:
+        return build_commandline_args(cfg)
+
+
 def build_commandline_args(cfg, root_dir=None, notes=None):
     """根据配置生成 COMMANDLINE_ARGS 字符串（只包含真实存在、真的会生效的命令行参数）。
     传入 root_dir 时，去掉该 WebUI 版本不认识的启动器参数（notes 收集提示）。"""
     if is_comfy(cfg):
-        return " ".join(build_comfy_args(cfg))
+        return " ".join(build_comfy_args(cfg, notes))
     args = []
 
     if cfg.get("enable_listen"):
@@ -1826,6 +1860,12 @@ def build_commandline_args(cfg, root_dir=None, notes=None):
             args.append("--pin-shared-memory")
         if cfg.get("expandable_segments"):
             args.append("--expandable-segments")
+
+    try:
+        import launch_tuning
+        args += [a for a, _ in launch_tuning.smart_args(cfg, root_dir)]
+    except Exception:
+        pass
 
     if cfg.get("install_xformers"):
         args.append("--xformers")

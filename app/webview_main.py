@@ -316,6 +316,9 @@ def main():
         **geo,
     )
     api._set_window(window)
+    import window_frame
+    api._frame = window_frame.WindowFrame(api.cfg.get("hide_titlebar", True))
+    api._frame.bind(window)
     try:   # 上次重启启动器时留着跑的实例：接回来（见 instance_detach）
         api.adopt_running()
     except Exception:
