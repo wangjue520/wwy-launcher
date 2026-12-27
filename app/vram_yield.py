@@ -32,6 +32,7 @@ NO_BRIDGE_GRACE = 30.0   # WebUI 网页能打开之后还要几秒才注册扩�
 TICK_ACTIVE = 0.5        # 有两个以上会占显存的程序时，多久看一次
 TICK_IDLE = 2.0          # 没开 / 没什么可协调的时候
 HTTP_TIMEOUT = (1.5, 4)
+FREE_TIMEOUT = (1.5, 7)  # WebUI 的扩展自己最多等 6 秒才回话：等得比它短，大模型还没挪完就放行了
 _NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 
@@ -99,9 +100,9 @@ class Coordinator:
         except ValueError:
             return r.status_code, None
 
-    def _post(self, url, body=None):
+    def _post(self, url, body=None, timeout=HTTP_TIMEOUT):
         try:
-            r = self.s.post(url, json=body or {}, timeout=HTTP_TIMEOUT)
+            r = self.s.post(url, json=body or {}, timeout=timeout)
         except Exception:
             return None, None
         try:
@@ -195,7 +196,7 @@ class Coordinator:
             if code != 200:
                 return {"ok": False, "error": f"HTTP {code}"}
         else:
-            code, data = self._post(f"{base}/wwy_bridge/vram/free")
+            code, data = self._post(f"{base}/wwy_bridge/vram/free", timeout=FREE_TIMEOUT)
             if code != 200 or not isinstance(data, dict):
                 return {"ok": False, "error": f"HTTP {code}"}
             if not data.get("ok"):

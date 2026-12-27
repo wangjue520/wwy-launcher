@@ -520,7 +520,10 @@ class Mirror(unittest.TestCase):
         path = self.root/"models/adetailer/face.pt"
         self.assertEqual(path.read_bytes(), data)
         self.assertFalse(fill())
-        path.write_bytes(b"x"*len(data))
+        path.write_bytes(b"my own model")            # 用户换成自己训练的：同名也不能盖掉
+        self.assertFalse(fill())
+        self.assertEqual(path.read_bytes(), b"my own model")
+        path.unlink()
         self.pages["/detector"] = b"bad"
         self.assertIn("还缺", fill())
         self.pages["/detector"] = data

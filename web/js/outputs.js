@@ -24,6 +24,7 @@
   let charFacet = [];
   let selectMode = false;
   const selected = new Set();
+  let anchor = null, anchorBase = [];   // Shift 连选的起点（记 id：自动扫描插进新图后下标会变），和定起点时已选的
   let detailIdx = -1;
   let inited = false, visible = false, scanning = false;
   let autoTimer = 0, queryTimer = 0;
@@ -179,6 +180,8 @@
       const x = e.target.closest("[data-remove]");
       if (x) { e.stopPropagation(); removeSource(x.dataset.remove); return; }
       const was = isTrainer();
+      // 换来源就清掉已选的：不然在云端实例里点删除，会把之前选的本机原图也当成「本地副本」删掉
+      if (selected.size && filters.iid !== el.dataset.iid) setSelectMode(false);
       filters.iid = el.dataset.iid;
       // 训练器和出图实例的「类型」不一样，换过去时别带着对方没有的类型
       if (was !== isTrainer()) { setKind(""); clearMetaFilters(); }
@@ -187,7 +190,7 @@
     box.querySelector("[data-remove-gone]")?.addEventListener("click", async () => {
       const r = await App.api.outputs_source_remove_gone();
       if (!r?.ok) { App.toast(r?.error || "移除失败", "error"); return; }
-      if (curInst()?.gone) { filters.iid = ""; setKind(""); }
+      if (curInst()?.gone) { filters.iid = ""; setKind(""); setSelectMode(false); }
       await reloadInstances(); scheduleQuery(0);
     });
     box.querySelector("[data-restore]")?.addEventListener("click", async () => {
@@ -226,7 +229,7 @@
     let r;
     try { r = await App.api.outputs_source_remove(iid, trash); } catch (e) { r = { ok: false, error: e.message }; }
     if (!r?.ok) { App.toast(r?.error || "移除失败", "error", 5000); return; }
-    if (String(filters.iid) === String(iid)) { filters.iid = ""; setKind(""); }
+    if (String(filters.iid) === String(iid)) { filters.iid = ""; setKind(""); setSelectMode(false); }
     if (trash) App.toast(`已移除，${r.deleted} 个文件进了回收站` + (r.kept ? `，${r.kept} 个和同步记录对不上，没有动` : "") +
       (r.failed?.length ? `，${r.failed.length} 个删除失败（可能被占用）` : ""), r.failed?.length ? "error" : "ok", 6000);
     if (trash) { closeDetail(); setSelectMode(false); reloadCollections(); }
@@ -520,8 +523,10 @@
     btn.textContent = "正在复制…";
     let r;
     try { r = await App.api.outputs_to_library(id); } catch (e) { r = { ok: false, error: e.message }; }
-    if (!r?.ok) { btn.disabled = false; btn.textContent = old; App.toast(r?.error || "复制失败", "error", 6000); return; }
-    btn.textContent = "已在模型库"; btn.classList.remove("btn-accent");
+    // 详情面板的按钮是共用的：复制期间翻到了别的 LoRA，就别改它的文字
+    const same = btn.id !== "od-lib" || detail?.id === id;
+    if (!r?.ok) { if (same) { btn.disabled = false; btn.textContent = old; } App.toast(r?.error || "复制失败", "error", 6000); return; }
+    if (same) { btn.textContent = "已在模型库"; btn.classList.remove("btn-accent"); }
     runs.forEach((x) => x.loras.forEach((lo) => { if (lo.id === id) lo.in_library = true; }));
     App.toast((App.remote ? "主机上：" : "") + r.text + (r.existed ? "" : "，WebUI / ComfyUI 里刷新一下模型列表就能选"), "ok", 5000);
   }
@@ -820,9 +825,21 @@
     const id = ids[i];
     const el0 = cellPool.get(i);
     if (shelfOn() && el0 && el0.classList.contains("oc-stacked")) { toggleGroup(gOf[i], true); return; }
+    if (e.shiftKey) {
+      // 没定过起点时，正开着详情的那张算起点（先点开一张，再 Shift 点另一张）
+      if (anchor == null && !$("#out-detail").hidden && detail) setAnchor(detail.id);
+      closeDetail();                 // 详情开着的话，Ctrl+C 只会复制那一张
+      window.getSelection()?.removeAllRanges();      // Shift 点击会顺带选中文字，选中了文字 Ctrl+C 就复制不了图
+      if (!selectMode) setSelectMode(true, true);
+      selectRange(i, e.currentTarget);
+      markSel();
+      updateSelBar();
+      return;
+    }
     if (selectMode || e.ctrlKey || e.metaKey) {
       if (!selectMode) setSelectMode(true);
       if (selected.has(id)) selected.delete(id); else selected.add(id);
+      setAnchor(id);
       markSel();
       updateSelBar();
       return;
@@ -830,13 +847,38 @@
     openDetail(i);
   }
 
+  function setAnchor(id) { anchor = id; anchorBase = Array.from(selected); }
+
+  /* 起点到第 i 张之间全部选上，按画面上的先后排。换个终点再 Shift 点一次 = 重新框这一段，之前单独点选的不动 */
+  function selectRange(i, el) {
+    let order, at;
+    if (runsOn) {
+      // 训练器视图：一张图可能出现两次，没展开的（「还有 N 张」）不算
+      const cells = Array.from($$("#out-runs .oc[data-i]"));
+      order = cells.map((c) => ids[Number(c.dataset.i)]);
+      at = cells.indexOf(el);
+    } else if (shelfOn()) {
+      // 档案架：一排排往下；收起来的那几排看不全，不跟着选
+      const idx = groups.filter((g) => g.open).flatMap((g) => g.items);
+      order = idx.map((k) => ids[k]);
+      at = idx.indexOf(i);
+    } else { order = ids; at = i; }
+    let from = -1;
+    order.forEach((id, k) => { if (id === anchor && (from < 0 || Math.abs(k - at) < Math.abs(from - at))) from = k; });
+    if (from < 0) { setAnchor(ids[i]); from = at; }      // 还没有起点，或起点不在当前结果里：这张就是起点
+    selected.clear();
+    anchorBase.forEach((id) => selected.add(id));
+    for (let k = Math.min(from, at); k <= Math.max(from, at); k++) selected.add(order[k]);
+  }
+
   // 同一张图在训练器视图里可能出现两次（普通版和 ComfyUI 版各一张卡），一起标
   function markSel() {
     $$("#out-grid .oc[data-i]").forEach((el) => el.classList.toggle("sel", selected.has(ids[Number(el.dataset.i)])));
   }
 
-  function setSelectMode(v) {
+  function setSelectMode(v, keepAnchor) {
     selectMode = v;
+    if (!keepAnchor) { anchor = null; anchorBase = []; }
     $("#out-select-mode").classList.toggle("btn-accent", v);
     $("#out-select-mode").textContent = v ? "退出多选" : "多选";
     $("#page-outputs").classList.toggle("selecting", v);

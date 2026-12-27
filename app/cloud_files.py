@@ -368,6 +368,10 @@ class Files:
                 method = "oss"
             elif self.settings["hf"] and path.suffix.lower() == ".safetensors":
                 method = "hf"
+        # 设置页和说明都写着中转只用于 10 MB 以上的 LoRA：图片、训练集、插件不能送去第三方存储
+        if (role != "LoRA" or size < 10 << 20
+                or method == "hf" and path.suffix.lower() != ".safetensors"):
+            method = "direct"
         if method in ("oss", "hf"):
             try:
                 self._relay(path, target, method)
@@ -634,7 +638,8 @@ class Files:
 
     def pull(self, group, rel, local, max_size=None, expected_stamp=None, filename=None):
         dest = self._pull_dest(group, rel, local, filename)
-        rows = self.call("download_info", dir=self.directory(group), files=[(rel, max_size, expected_stamp)])
+        rows = self.call("download_info", dir=self.directory(group), files=[(rel, max_size, expected_stamp)],
+                         links=group == "models")
         if rel not in rows:
             raise CloudError("文件不存在或仍在写入，请稍后重试")
         self._download_pool().download(rows[rel], dest, self.progress, self.session.check)

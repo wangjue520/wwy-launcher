@@ -81,6 +81,8 @@
   }
   async function cfgUpdate(iid, values) {
     const c = cloudTarget();
+    // 仙宫云模式下没有选中实例（刚被移除）：不能退回去改本机的实例
+    if (!c && App.cloud?.enabled?.()) return { ok: false, error: "请先选择仙宫云实例" };
     if (!c) return App.api.instance_config_update(iid, values);
     const r = await App.api.cloud_request("config_update", { iid: c.iid, values });
     App.cloud.configSaved && App.cloud.configSaved(c.iid, r);
@@ -111,12 +113,16 @@
       : "";
   }
 
+  let loadTurn = 0;       // 切得快时先发的请求可能后回来：只认最后一次
+
   async function loadInstance() {
+    const turn = ++loadTurn;
     const cloud = cloudTarget();
     if (cloud) {
       // 后端还没有 config_get：云端模式退回旧的「目录、端口与启动参数」表单
       let r = null;
       try { r = await cfgGet(cloud.iid); } catch (e) { r = null; }
+      if (turn !== loadTurn) return;
       const ok = !!(r && r.ok !== false && r.config);
       App.cloud.configSupported && App.cloud.configSupported(ok, cloud.iid, r);
       if (!ok) return;
@@ -124,9 +130,11 @@
     } else if (!editIid) return;
     else try {
       const r = await cfgGet(editIid);
+      if (turn !== loadTurn) return;
       if (!r || r.ok === false) return;
       editCfg = r.config || {};
     } catch (e) {
+      if (turn !== loadTurn) return;
       // 后端太老没有这个接口时退化为当前实例配置（单实例场景无感知）
       editCfg = App.cfg || {};
     }
@@ -195,8 +203,10 @@
   }
 
   async function loadTuning() {
+    const turn = loadTurn;
     let r = null;
     try { r = await tuningGet(editIid); } catch (e) { r = null; }   // 后端太老没有这个接口：两块都不显示
+    if (turn !== loadTurn) return;
     const ok = r && r.ok !== false;
     extraPresets = ok ? (r.presets || []) : [];
     renderChips();
@@ -592,6 +602,7 @@
 
   /* =============== 高级选项（按实例） =============== */
   App.pages.settings = {
+    torchChanged: () => loadTorch(),
     async init(state) {
       schema = state.settings_schema || {};
 
@@ -788,7 +799,6 @@
       $("#s-proxy-save").addEventListener("click", saveProxy);
       $("#s-proxy-on").addEventListener("change", saveProxy);
       $("#s-proxy-auto").addEventListener("change", saveProxyAuto);
-      App.on("deploy", "torch_done", () => loadTorch());
       App.on("settings", "proxy_status", (e) => {
         $("#s-proxy-auto").checked = e.auto !== false;
         proxyStatus(e.status, e.using ? "ok" : "");

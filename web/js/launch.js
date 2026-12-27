@@ -163,7 +163,7 @@
           try { await App.api.torch_restore_dismiss(issue.root || root); } catch (e) { /* 记不下来就下次再问 */ }
         } else if (v !== "restore") return;
       } else if (issue.id === "port_occupied") {
-        const v = await App.modal("检测到残留进程", App.esc(issue.text), [
+        const v = await App.modal("端口被占用", App.esc(issue.text), [
           { id: "kill", label: "结束并启动", kind: "danger" },
           { id: "anyway", label: "直接启动（自动换端口）" },
           { id: "cancel", label: "取消" },

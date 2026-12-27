@@ -209,6 +209,8 @@ class QueueTests(Offline):
         self.add(n=2)
         self.drain()
         self.assertEqual(self.call("queue_list")["paused"], ["a"])
+        # 界面靠推送更新：断线暂停要跟着推过去，不然「继续传输」要重开面板才出来
+        self.assertEqual(self.owner._emit.call_args.kwargs["paused"], ["a"])
         self.assertEqual([r["status"] for r in self.rows()], ["failed","queued"])
         self.s.execute = self.execute
         self.call("refresh")

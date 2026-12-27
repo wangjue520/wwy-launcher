@@ -244,19 +244,20 @@ def _api_deploy_precheck(self, target, branch, use_portable, gpu_backend=None, a
                         + "、".join(sorted(entries)[:8]) + ("……" if len(entries) > 8 else ""),
             })
 
+    comfy = branch == "comfyui"
     try:
         target.encode("ascii")
     except UnicodeEncodeError:
         issues.append({
             "level": "warn", "id": "non_ascii",
             "text": f"安装目录：\n{target}\n\n包含中文（或其他非英文字符）。启动器本身没问题，"
-                    "但 Forge 依赖的 torch / gradio / 部分扩展在中文路径下有各自的历史 bug，"
+                    f"但 {'ComfyUI 依赖的 torch / 部分插件' if comfy else 'Forge 依赖的 torch / gradio / 部分扩展'}在中文路径下有各自的历史 bug，"
                     "出问题时很难排查——这也是秋叶整合包一直要求纯英文路径的原因。\n\n"
-                    "强烈建议换成纯英文路径（例如 C:\\forge）。",
+                    f"强烈建议换成纯英文路径（例如 {'C:' + chr(92) + ('ComfyUI' if comfy else 'forge')}）。",
         })
 
     bad_chars = set("()&^%!") & set(target)
-    if bad_chars:
+    if bad_chars and not comfy:        # ComfyUI 直接用 python 启动，不经过这类批处理
         issues.append({
             "level": "warn", "id": "bad_chars",
             "text": f"安装目录：\n{target}\n\n包含字符 {' '.join(sorted(bad_chars))}——"
@@ -284,7 +285,7 @@ def _api_deploy_precheck(self, target, branch, use_portable, gpu_backend=None, a
     # 硬件/磁盘/杀软等环境预检（几秒就能查完，放到下载几个 GB 之前）
     try:
         import deploy_preflight as pf
-        issues.extend(pf.precheck_issues(target))
+        issues.extend(pf.precheck_issues(target, "ComfyUI" if comfy else "Forge"))
     except Exception as e:
         _log_deploy_exception(lambda t: self._emit("deploy", "log", text=t), "环境预检未完成", e)
     if gpu_backend == "rocm":
@@ -1068,6 +1069,16 @@ def _port_listening(port, timeout=0.3):
         return False
 
 
+def _port_is_web(port):
+    """这个端口上是不是网页服务。光 TCP 连通不够——可能是误占端口的其他服务，发个 HTTP 请求确认"""
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.5) as s:
+            s.sendall(b"GET / HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n")
+            return s.recv(64).startswith(b"HTTP/")
+    except OSError:
+        return False
+
+
 def _deploy_run_webui_until_ready(self, target, log, env, timeout=5400):
     """
     首次运行 webui.bat：装依赖（建 venv 或直接装进便携 Python，取决于
@@ -1135,13 +1146,28 @@ def _deploy_run_webui_until_ready(self, target, log, env, timeout=5400):
     # 端口兜底（跟 _launch_port_watcher 同一思路）：输出被重定向时靠
     # TCP 探测判定就绪。必须至少先见过一行输出再探，否则可能连上的
     # 是上一次没退干净的残留服务。探的端口见上面的 probe_ports。
+    # 单独一个线程探：Windows 上连没人听的本机端口不会立刻被拒绝，每个都要等满超时（0.5 秒），
+    # 探一轮 10 个端口就是 5 秒。以前放在下面读输出的循环里，每显示一段日志就卡 5 秒：pip 几千行
+    # 日志要好几个小时才显示得完，真报错退出了也一直看不到，像是部署卡死。
     tail = ""
     ready = False
-    saw_output = False
+    saw_output, stop_probe, listening = threading.Event(), threading.Event(), []
+
+    def _prober():
+        while not stop_probe.wait(2):
+            if not saw_output.is_set():
+                continue
+            for p in probe_ports:
+                if stop_probe.is_set():
+                    return
+                if _port_is_web(p):
+                    listening.append(p)
+                    return
+
+    threading.Thread(target=_prober, daemon=True, name="deploy-webui-prober").start()
     start_ts = time.monotonic()
     last_out_ts = start_ts
     last_beat_ts = start_ts
-    last_probe_ts = start_ts
     meter = netspeed.NetMeter()
     try:
         while True:
@@ -1158,25 +1184,11 @@ def _deploy_run_webui_until_ready(self, target, log, env, timeout=5400):
                 el = int(now - start_ts)
                 log(f"[部署] 仍在执行（装依赖/启动 WebUI），"
                     f"已运行 {el // 60} 分 {el % 60} 秒{meter.text()}...\n")
-            if saw_output and now - last_probe_ts >= 2:
-                last_probe_ts = now
-                for p in probe_ports:
-                    try:
-                        with socket.create_connection(("127.0.0.1", p), timeout=0.5) as s:
-                            # 光 TCP 连通不够——可能是误占端口的其他服务，
-                            # 发个 HTTP 请求确认对端真的是 Web 服务
-                            s.sendall(b"GET / HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n")
-                            resp = s.recv(64)
-                        if not resp.startswith(b"HTTP/"):
-                            continue
-                    except OSError:
-                        continue
-                    ready = True
-                    log(f"\n[部署] 通过端口探测到 WebUI 已在监听 "
-                        f"http://127.0.0.1:{p}，首次运行验证通过\n")
-                    break
-                if ready:
-                    break
+            if listening and out_q.empty():      # 已经读到的输出先显示完
+                ready = True
+                log(f"\n[部署] 通过端口探测到 WebUI 已在监听 "
+                    f"http://127.0.0.1:{listening[0]}，首次运行验证通过\n")
+                break
             try:
                 chunk = out_q.get(timeout=0.5)
             except queue.Empty:
@@ -1188,7 +1200,7 @@ def _deploy_run_webui_until_ready(self, target, log, env, timeout=5400):
                     raise _DeployCancelled()
                 _log_deploy_exception(log, "读取 WebUI 首次启动输出失败", chunk)
                 break
-            saw_output = True
+            saw_output.set()
             last_out_ts = time.monotonic()
             text = cm.decode_process_output(chunk)
             log(text)
@@ -1199,6 +1211,7 @@ def _deploy_run_webui_until_ready(self, target, log, env, timeout=5400):
                 log("\n[部署] 检测到 WebUI 监听地址，首次运行验证通过\n")
                 break
     finally:
+        stop_probe.set()
         # 不管是就绪、失败还是取消，这里都确保进程树被收干净：
         # 就绪时它是我们拉起来的临时进程；取消/失败时直接杀树取消
         if proc.poll() is None:

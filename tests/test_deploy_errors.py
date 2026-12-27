@@ -83,6 +83,19 @@ class DeployOutputTest(unittest.TestCase):
         self.assertIn("BrokenPipeError", self.logs[-1])
         self.check_cleanup()
 
+    def test_port_probe_does_not_slow_down_the_log(self):
+        # Windows 上连没人听的端口要等满超时；探测放在读输出的循环里时每段日志卡 5 秒
+        self.proc.stdout.read1.side_effect = [b"start\n"] + [f"line {i}\n".encode() for i in range(300)] + [b""]
+        real_wait = threading.Event.wait
+        with mock.patch.object(deploy, "_port_is_web", side_effect=lambda p: deploy.time.sleep(0.5)), \
+                mock.patch.object(threading.Event, "wait",
+                                  lambda ev, t=None: real_wait(ev, 0 if t == 2 else t)):
+            t0 = deploy.time.monotonic()
+            ready, tail = deploy._deploy_run_webui_until_ready(self.api, ".", self.logs.append, {})
+        self.assertLess(deploy.time.monotonic() - t0, 3)
+        self.assertFalse(ready)
+        self.assertIn("line 299", tail)
+
     def test_cancel_does_not_report_closed_pipe(self):
         self.api._deploy_cancel.set()
         self.proc.stdout.read1.side_effect = BrokenPipeError("closed")

@@ -265,7 +265,8 @@ class Front:
             return None
         if method == "GET" and headers.get("sec-fetch-dest") == "image":
             query = parse_qs(parts.query)
-            if (headers.get("sec-fetch-mode") in ("cors", "no-cors") and self.previews.where(path, query)
+            # 带 crossorigin 的图不换端口：没有压缩预览时要退回云端原图，那份回应没有跨源头，浏览器会拦下来
+            if (headers.get("sec-fetch-mode") == "no-cors" and self.previews.where(path, query)
                     and fields[1].startswith("/") and not fields[1].startswith("//")):
                 # Keep long-running image requests off the page's six HTTP/1 sockets.
                 lane = self.tunnel.image_lane(self)

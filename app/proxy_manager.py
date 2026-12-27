@@ -51,6 +51,7 @@ _active = ""    # 当前生效的启动器代理地址，net_guard 拿来判断�
 # 自动检测到的梯子。state：""（还没检测）/ found / none / env（系统环境变量里已有代理，不动）
 _auto = {"url": "", "label": "", "state": "", "ts": 0.0}
 _auto_lock = threading.Lock()
+_auto_turn = 0          # 第几次检测：旧的检测测完得晚，不能盖掉新的结果
 _alive_checked = 0.0
 AUTO_VERIFY_URL = "https://github.com/"
 
@@ -207,7 +208,10 @@ def detect_local():
 def refresh_auto(cfg, log=None):
     """重新检测本机的梯子并让它生效（或撤掉）。返回 auto_state()，多一项 changed。
     在后台线程里调（要联网实测）；手填代理开着、或关了自动检测时什么都不测。"""
-    global _alive_checked
+    global _alive_checked, _auto_turn
+    with _auto_lock:
+        _auto_turn += 1
+        turn = _auto_turn
     before = _active            # 现在实际生效的（不能现算：刚把开关关掉时现算出来已经是空的了）
     if not auto_enabled(cfg):
         new = {"url": "", "label": "", "state": ""}
@@ -223,8 +227,14 @@ def refresh_auto(cfg, log=None):
                 log(f"[网络] 自动检测梯子出错: {type(e).__name__}: {e}")
             url, label = "", ""
         new = {"url": url, "label": label, "state": "found" if url else "none"}
+    if new["url"] and not auto_enabled(cfg):       # 测的这几秒里用户关掉了自动检测 / 改成了手填
+        new = {"url": "", "label": "", "state": ""}
     with _auto_lock:
-        _auto.update(new, ts=time.time())
+        late = turn != _auto_turn                  # 又开始了一次新的检测：以新的为准
+        if not late:
+            _auto.update(new, ts=time.time())
+    if late:
+        return dict(auto_state(), changed=False)
     _alive_checked = time.monotonic()
     after = effective(cfg)
     changed = after != before
@@ -238,6 +248,14 @@ def refresh_auto(cfg, log=None):
     st = auto_state()
     st["changed"] = changed
     return st
+
+
+def clear_auto():
+    """忘掉自动检测到的梯子。换成手填代理时调：不然关掉手填的那一刻，会先用上早就关了的旧梯子"""
+    global _auto_turn
+    with _auto_lock:
+        _auto_turn += 1
+        _auto.update(url="", label="", state="", ts=0.0)
 
 
 def ensure_auto_alive(cfg, log=None):
@@ -255,7 +273,7 @@ def ensure_auto_alive(cfg, log=None):
         host, port = ng._host_port(url)
         if not (host in ("localhost", "127.0.0.1", "::1") or host.startswith("127.")):
             return effective(cfg)       # 不是本机的代理（局域网里的旁路由等），查不了监听端口
-        listening = ng._scan()[1]
+        listening = ng._scan(fresh=True)[1]      # 缓存 30 秒，比这里 20 秒查一次还长：用缓存会把刚关的梯子当成还开着
     except Exception:
         return effective(cfg)
     if listening is None or port in listening:
@@ -304,7 +322,7 @@ def describe(cfg):
     if st["state"] == "found":
         return f"自动：检测到 {st['label']}，所有联网走 {st['url']}（本机地址不走代理）"
     if st["state"] == "env":
-        return f"自动：系统环境变量里已经设了代理（{_orig_env_proxy()}），沿用它"
+        return f"自动：系统环境变量里已经设了代理（{_orig_env_proxy().rsplit('@', 1)[-1]}），沿用它"
     if st["state"] == "none":
         return "自动：没检测到本机在运行的梯子，按系统网络直连（加速镜像照常生效）"
     return "自动：正在检测本机的梯子…"

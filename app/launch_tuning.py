@@ -297,6 +297,7 @@ _SAFE_KEEP_FLAGS = ("--lowvram", "--novram", "--cpu", "--always-low-vram", "--al
                     "--disable-xformers", "--directml", "--precision", "--no-half", "--no-half-vae", "--force-fp32",
                     TRITON_OFF_FLAG, "--disable-cuda-malloc", "--disable-dynamic-vram", "--disable-async-offload",
                     "--disable-pinned-memory", "--use-pytorch-cross-attention", "--attention-pytorch")
+_LOGIN_FLAGS = {"--gradio-auth", "--gradio-auth-path", "--api-auth"}
 # Neo 只要环境里装了这些库就会自己用上，光是不加参数关不掉
 _NEO_DISABLE = ("--disable-sage", "--disable-flash", "--disable-xformers")
 
@@ -330,6 +331,8 @@ def safe_cfg(cfg, root, error=""):
             safe[key] = default
     flags = program_flags(cfg, root)
     blamed = blamed_flags(error)
+    if blamed & _LOGIN_FLAGS:
+        return None, []            # 去掉登录密码再启动，开着局域网访问的话谁都能进来：让用户自己改对
     kept = []
     for flag, vals in group_flags(split_args(cfg.get("extra_args"))):
         name = flag.split("=", 1)[0]
@@ -474,7 +477,11 @@ def comfy_bat_args(text):
     for s in _code_lines(text):
         m = re.search(r"main\.py\"?\s*(.*)$", s, re.IGNORECASE)
         if m:
-            return [t for t in split_args(m.group(1)) if t != "%*"]
+            # 只要到「> 日志.txt」「|| pause」这类命令行符号为止（引号里的不算）
+            rest = re.match(r'(?:"[^"]*"|[^"<>|&])*', m.group(1)).group(0)
+            if m.group(1)[len(rest):len(rest) + 1] in ("<", ">"):
+                rest = re.sub(r"(^|\s)\d$", "", rest)          # 2> 前面的那个 2
+            return [t for t in split_args(rest) if t != "%*"]
     return []
 
 

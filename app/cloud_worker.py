@@ -631,6 +631,9 @@ def launch(req):
         argv = [*defaults, "--port", port, *req.get("flags", [])]
     if kind == "webui":
         return _launch_forge(root, port, argv, env)
+    if kind == "comfy" and any(os.path.basename(a) == "wwy-comfy.sh" for _, _, args, _ in _processes().values()
+                               for a in args[:3]):
+        return dict(started=False)   # 镜像自带的启动脚本还在解压环境，它自己会启动，别再拉起一个
     py = req.get("python") if os.path.isfile(req.get("python") or "") else app_python(root, kind)
     cwd = root
     if kind == "comfy" and req.get("command"):            # 没改过启动参数：按镜像作者原来的命令重新启动
@@ -717,10 +720,10 @@ def bridge_install(req):
     if meta["port"]:
         body, _ = _local_get(meta["port"], "/queue")
         try:
-            queue = json.loads(body or b"{}")
-            result["busy"] = bool(queue.get("queue_running") or queue.get("queue_pending"))
-        except (ValueError, AttributeError):
-            pass
+            queue = json.loads(body or b"")
+            result["busy"] = bool(queue["queue_running"] or queue["queue_pending"])
+        except (ValueError, KeyError, TypeError):
+            result["busy"] = None    # 查不到队列：不知道有没有在跑图，不能当成空闲去重启
     return result
 
 
@@ -756,7 +759,8 @@ def _restart(req, wait=300):
         old = req.get("original")
         if old and not req.get("command"):
             stop_app(req)
-            if up(launch(dict(req, command=old, port=req.get("old_port") or port))["pid"], req.get("old_port") or port):
+            again = dict(req, command=old, port=req.get("old_port") or port, cwd=req.get("original_cwd") or req.get("cwd") or "")
+            if up(launch(again)["pid"], again["port"]):
                 return note("ready", restored=True)
         note("failed", error="应用没有启动成功，请查看启动日志")
     except Exception as exc:
@@ -942,9 +946,9 @@ def adapt_ai(root, kind):
             updated = text.replace("\n"+signature+"\n", "\n"+signature+insert+"\n", 1)
             compile(updated, str(path), "exec")
             backup = path.with_suffix(".py.before-wwy-ai")
-            with backup.open("xb") as f:
-                f.write(path.read_bytes())
+            backup.write_bytes(path.read_bytes())     # 插件更新过就换成新版的原件，旧备份留着也对不上了
             tmp = path.with_suffix(".wwy-ai-new")
+            tmp.unlink(missing_ok=True)
             with tmp.open("x", encoding="utf8") as f:
                 f.write(updated)
             tmp.chmod(path.stat().st_mode & 0o777)
@@ -1122,8 +1126,10 @@ def download_info(req):
     result = {}
     for rel, size, stamp in req["files"]:
         path = base/rel
-        if (Path(rel).is_absolute() or ".." in Path(rel).parts or path.is_symlink()
-                or base not in path.resolve().parents):
+        # 仙宫云的模型存储是符号链接：取回模型时按链接所在的位置判断，其他用途照旧不跟链接
+        inside = path.parent.resolve() if req.get("links") else path.resolve().parent
+        if (Path(rel).is_absolute() or ".." in Path(rel).parts or path.is_symlink() and not req.get("links")
+                or base != inside and base not in inside.parents):
             raise ValueError("文件不在所选目录中")
         try:
             before = path.stat()
@@ -1160,12 +1166,8 @@ def ad_models(req):
         if Path(name).name != name or dest.is_symlink():
             failed.append(name)
             continue
-        if dest.exists():
-            try:
-                verify(dest, size, sha)
-                continue
-            except ValueError:
-                pass
+        if dest.exists() and dest.stat().st_size:
+            continue                 # 已经有同名的：可能是用户自己训练或换过的，不碰
         emit(progress="补齐 ADetailer 模型 · " + name)
         part = folder/("." + name + uuid.uuid4().hex + ".wwy-part")
         try:

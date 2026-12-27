@@ -371,7 +371,7 @@
     }
     const edit=document.createElement("textarea"),save=document.createElement("button");
     edit.rows=3;edit.placeholder="手动输入触发词，每行一组";
-    edit.value=Array.isArray(d.trainedWords)?d.trainedWords.join("\n"):"";
+    edit.defaultValue=Array.isArray(d.trainedWords)?d.trainedWords.join("\n"):"";
     save.className="btn btn-xs";save.textContent="保存触发词";
     save.onclick=()=>{if(file===selected)cloudDetail("model_words",edit.value);};
     info.append(edit,save);
@@ -828,6 +828,15 @@
         }).catch((e) => App.toast("读取模型目录失败：" + e.message, "error"));
       };
       App.pages.models.reloadAll = reloadAll;
+      // 后台传完一个云端模型：正在改触发词就先不刷新，不然没保存的字会被清掉
+      let changedTimer;
+      App.pages.models.cloudChanged = () => {
+        clearTimeout(changedTimer);
+        if (App.currentPage !== "models" || !remote()) return;
+        const words = $("#md-detail textarea");
+        if (words && words.value !== words.defaultValue) { changedTimer = setTimeout(App.pages.models.cloudChanged, 2000); return; }
+        reloadAll();
+      };
       $("#md-refresh").addEventListener("click", reloadAll);
 
       bindDragHighlight();

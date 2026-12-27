@@ -85,6 +85,9 @@ class Runs:
         return any(os.path.normcase(line).startswith(head) for line in lines)
 
     def place(self, run):
+        moved = run in self.map and Path(self.map[run]).parent
+        if moved and not moved.is_dir() and os.path.normcase(str(moved)) != os.path.normcase(str(self.base)):
+            del self.map[run]       # 以前的文件夹没了，用户也已经另选了一个：剩下的放到新选的里面
         if run in self.map:
             folder = Path(self.map[run])
         elif (self.old/run).is_dir():
@@ -142,6 +145,38 @@ def choose(home, iid, folder):
 def record(records, path):
     with open(Path(records)/"paths.txt", "a", encoding="utf8") as out:
         out.write(str(path) + "\n")
+
+
+_MARKS = {}         # 记录目录 → {记录文件名: (路径, 大小, 时间) 或 None}。记录写好后不会变，只读新来的
+
+
+def marks(folder):
+    """一台实例同步到本机的记录：{规范化路径: [(大小, 时间), …]}。旧版本的记录里没写这些，不在里面"""
+    seen = _MARKS.setdefault(str(folder), {})
+    try:
+        names = {n for n in os.listdir(Path(folder)/".synced") if n.endswith(".json")}
+    except OSError:
+        names = set()
+    for gone in set(seen) - names:
+        seen.pop(gone, None)
+    for name in names - set(seen):
+        try:
+            d = json.loads((Path(folder)/".synced"/name).read_text(encoding="utf8"))
+            seen[name] = os.path.normcase(d["path"]), int(d["size"]), float(d["mtime"])
+        except OSError:
+            continue
+        except (ValueError, KeyError, TypeError):
+            seen[name] = None
+    result = {}
+    for row in list(seen.values()):
+        if row:
+            result.setdefault(row[0], []).append(row[1:])
+    return result
+
+
+def same_file(rows, st):
+    """磁盘上这个文件还是不是当初同步下来的那份"""
+    return any(size == st.st_size and abs(mtime - st.st_mtime) <= 2 for size, mtime in rows or ())
 
 
 def owned(home):

@@ -5,6 +5,7 @@
 import os as _os, sys as _sys
 _sys.path.insert(0, _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))), "app"))
 import os
+import time
 import unittest
 from unittest import mock
 
@@ -121,6 +122,31 @@ class ProxyAutoTest(unittest.TestCase):
         pm._alive_checked = 0.0
         with mock.patch.object(ng, "_scan", return_value=([], None)):   # 查不了监听端口：不能因此撤掉
             self.assertEqual(pm.ensure_auto_alive(cfg), P)
+
+    def test_alive_check_does_not_trust_the_scan_cache(self):
+        """端口扫描缓存 30 秒，这里 20 秒查一次：22 秒前的结果还说梯子开着，不能信"""
+        cfg = {}
+        self._refresh(cfg, ladders=[(7897, "x.exe")], listening={7897})
+        pm._alive_checked = 0.0
+        old = (time.monotonic() - 22, [(7897, "x.exe")], {7897})
+        with mock.patch.object(ng, "_scan_cache", old), \
+                mock.patch.object(ng.subprocess, "run", return_value=mock.Mock(stdout=b"  TCP    127.0.0.1:80    0.0.0.0:0    LISTENING    4\r\n")):
+            self.assertEqual(pm.ensure_auto_alive(cfg), "")
+
+    def test_result_that_comes_too_late_is_dropped(self):
+        for change in ("off", "manual"):
+            cfg = {}
+
+            def detect():
+                if change == "off":
+                    cfg["proxy_auto"] = False
+                else:
+                    cfg.update(proxy_enabled=True, proxy_url="http://127.0.0.1:10809")
+                    pm.clear_auto()
+                return P, "x.exe"
+            with mock.patch.object(pm, "detect_local", detect):
+                pm.refresh_auto(cfg)
+            self.assertEqual(pm.auto_state()["url"], "", change)
 
     def test_net_guard_names_the_auto_proxy(self):
         cfg = {}

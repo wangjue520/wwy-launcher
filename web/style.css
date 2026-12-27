@@ -1213,11 +1213,12 @@ textarea.ta-prompt {
 .out-bar .hint { margin: 0; }
 .out-bar-right { margin-left: auto; display: flex; gap: 6px; align-items: center; }
 .out-bar-right select { width: auto; padding: 5px 28px 5px 8px; font-size: 12px; }
-.out-selbar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: var(--ink); color: #f1f2ee; }
+.out-selbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 10px; background: var(--ink); color: #f1f2ee; }
 .out-selbar[hidden] { display: none; }
 .out-selbar select { width: auto; padding: 3px 26px 3px 8px; font-size: 12px; }
-.out-selbar #out-sel-count { font: 12px var(--mono); color: var(--yel); margin-right: 6px; }
-.out-grid-wrap { flex: 1; min-height: 0; overflow-y: auto; position: relative; }
+.out-selbar .btn { flex: none; }
+.out-selbar #out-sel-count { flex: none; font: 12px var(--mono); color: var(--yel); margin-right: 6px; }
+.out-grid-wrap { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; position: relative; }
 .out-grid { position: relative; }
 .oc {
   position: absolute; left: 0; top: 0; cursor: pointer; overflow: hidden;

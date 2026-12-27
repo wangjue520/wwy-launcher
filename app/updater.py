@@ -474,6 +474,9 @@ def _update_via_git(git_exe, cfg, log_cb):
     try:
         _git(git_exe, "merge", "--ff-only", "FETCH_HEAD")
     except UpdateError:
+        if branch != BRANCH:
+            raise UpdateError("当前不在任何分支上（detached HEAD），而且有自己的提交或改动，没法直接更新，"
+                              f"什么都没有动。请自己切回 {BRANCH} 再点，或者用 git 合并")
         # 本地改过我方代码导致无法快进。launcher_config.json 是 gitignore 的，
         # reset --hard 不会动它，丢的只是对启动器源码的手动修改。
         if log_cb:

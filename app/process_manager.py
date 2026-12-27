@@ -460,6 +460,15 @@ class InstanceRunner:
     def running(self):
         return self.retrying or bool(self.proc and self.proc.poll() is None)
 
+    def occupied(self):
+        """在跑，或者正在启动（进程还没起来，但已经在检查环境了）：这时不能动它的 Python 环境"""
+        if not self.start_lock.acquire(blocking=False):
+            return True
+        try:
+            return self.running()
+        finally:
+            self.start_lock.release()
+
     def emit(self, type_, **data):
         self.api._emit("launch", type_, iid=self.iid, **data)
 
@@ -613,11 +622,9 @@ class InstanceRunner:
         return {
             "level": "warn", "id": "port_occupied",
             "pid": leftovers[0][1], "pids": [pid for _, pid in leftovers],
-            "text": f"检测到 {len(leftovers)} 个残留进程还占着端口：\n\n{detail}\n\n"
-                    f"这通常是之前没退干净的 {what} 实例，还占着显存和内存，"
-                    "而且会干扰启动器的就绪检测（把旧进程误判成刚启动成功的那个）。\n"
-                    "选择「结束并启动」会把它们全部结束；"
-                    "选择「直接启动」会自动换用空闲端口。",
+            "text": f"有 {len(leftovers)} 个进程占着端口：\n\n{detail}\n\n"
+                    f"如果是你正在用的另一个 {what}（比如另外打开的），请选「直接启动」，会自动换用空闲端口，不影响它。\n"
+                    f"如果是之前没退干净的 {what}，它还占着显存和内存，可以选「结束并启动」把它们全部结束。",
         }
 
     def _precheck_comfy(self, root, cfg):
@@ -739,6 +746,11 @@ class InstanceRunner:
     def _start(self, root, fix_overrides, kill_pid, rebuild_venv):
         if self.running():
             return {"ok": False, "error": f"{self.label()} 已在运行中"}
+        # 放在这里而不是界面的启动接口里：报错诊断、AI 接管、修复后自动重启都直接调 start
+        from launcher_api import torchup
+        why = torchup._launch_blocked(self.api, self.iid)
+        if why:
+            return {"ok": False, "error": why}
         # 先把上一轮代次作废：上一轮崩掉后它的读取线程可能正要做收尾
         # （gen 校验 + 清 self.proc），若等新进程起好再 +1，它会穿过这个
         # 窗口把新进程的状态误清掉，新读取线程就会对着 None 调 wait()
@@ -782,19 +794,25 @@ class InstanceRunner:
             log(f"[启动器] 其他实例正在运行，自动分配端口 {port}\n")
         self.port = port
 
-        # 模型库等附加参数（ComfyUI 的 extra_model_paths、WebUI 的 --lora-dir 等）
-        try:
-            self.api._instance_launch_extras(self.iid, cfg, log)
-        except Exception as e:
-            log(f"[启动器] 附加模型库参数失败（不影响启动）: {e}\n")
-
         # 原启动脚本里的加速参数搬进实例配置（只搬一次）；ComfyUI 量化模型的 Triton 内核自动档
+        import torch_upgrade
         try:
             import launch_tuning
             launch_tuning.on_launch(self.api, self.iid, cfg, root, log,
                                     [] if comfy else _override_bat_files(root))
+        except torch_upgrade.UpgradeError as e:
+            why = f"上次更换 torch 没做完，这次也没能换回原来的版本：{e}。环境不完整，先不启动"
+            log(f"[启动器] {why}\n")
+            return {"ok": False, "error": why}
         except Exception as e:
             log(f"[启动器] 检查启动参数失败（不影响启动）: {e}\n")
+
+        # 模型库等附加参数（ComfyUI 的 extra_model_paths、WebUI 的 --lora-dir 等）。
+        # 要排在上面那步后面：那步会把追加参数存进实例配置，这里加的只管这一次启动
+        try:
+            self.api._instance_launch_extras(self.iid, cfg, log)
+        except Exception as e:
+            log(f"[启动器] 附加模型库参数失败（不影响启动）: {e}\n")
 
         try:
             import proxy_manager as pm
@@ -903,7 +921,7 @@ class InstanceRunner:
                     return False
                 self.gen += 1
                 mine = self.gen
-                self.retrying = True
+                self.retrying = mine
                 self.proc = None
             cur = self.launch
             try:
@@ -944,9 +962,14 @@ class InstanceRunner:
             if cur["safe"]:
                 cfg, root = cur["failed_cfg"], cur["root"]
                 tuned, auto = lt.user_tuned(cfg), lt.auto_args(cfg, root)
-                rec = {"sig": lt.launch_sig(cfg, root), "block_auto": bool(auto),
-                       "dropped": "  ".join(cur["dropped"]) if tuned else ""}
-                self.log("\n[启动器] 已用稳妥参数启动成功。你保存的设置没有改，下次启动还是先用你的设置；"
+                # 和性能无关、又不是启动器加的参数也被去掉了：是用户填错的那个惹的，不能怪到自动加速头上
+                mine = {a.split()[0] for a in auto}
+                wrong = [d for d in cur["dropped"] if d.split()[0] not in mine and not lt.is_perf_flag(d.split()[0])]
+                rec = {"sig": lt.launch_sig(cfg, root), "block_auto": bool(auto) and not wrong,
+                       "dropped": "  ".join(wrong if wrong and not tuned else cur["dropped"] if tuned else [])}
+                self.log(f"\n[启动器] 已去掉填错的参数启动成功：{'  '.join(wrong)}。你保存的设置没有改，"
+                         "请到「高级选项 → 自定义追加参数」里改对或删掉，不然每次启动都要先失败一次\n" if wrong else
+                         "\n[启动器] 已用稳妥参数启动成功。你保存的设置没有改，下次启动还是先用你的设置；"
                          "想改可以去「高级选项」点「恢复默认参数」\n" if tuned else
                          "\n[启动器] 已用稳妥参数启动成功。启动器自动加的加速参数在这台电脑上启动不了，"
                          "以后不再自动加（更新 WebUI / ComfyUI 或环境之后会再试）\n" if auto else
@@ -961,6 +984,8 @@ class InstanceRunner:
             print(f"[启动参数] 记录启动结果失败：{type(e).__name__}: {e}", flush=True)
 
     def _popen(self, cmd, cwd, env):
+        if self.retrying and not self.gen_alive(self.retrying):
+            raise OSError("已停止")          # 准备重试的这一会儿里用户点了停止 / 退出：不再拉起来
         kw = {}
         if os.name != "nt":
             kw["start_new_session"] = True
@@ -1172,8 +1197,7 @@ class InstanceRunner:
                 if pid in pre_pids:
                     if p not in skipped_logged:
                         skipped_logged.add(p)
-                        self.log(f"[启动器] 端口 {p} 上有残留的旧进程 (PID {pid})，"
-                                 "就绪判定将忽略它；建议下次启动前在预检弹窗里选「结束并启动」\n")
+                        self.log(f"[启动器] 端口 {p} 启动前就有别的程序在用 (PID {pid})，不把它当成这次启动的\n")
                     continue
                 pname = (process_name_of(pid) or "").lower()
                 if pname not in ("python.exe", "pythonw.exe", "python3.exe"):
@@ -1320,6 +1344,9 @@ class InstanceRunner:
             self.opened = True
             self.url = None
         idt.forget(self.iid)
+        # 正在换参数重试：等它收手（上面作废了代次，它马上会停）。不等的话，刚拉起来的进程会没人管，留在后台占着显存
+        if self.retrying and self.start_lock.acquire(timeout=5):
+            self.start_lock.release()
         killed = self.kill_tree()
         if killed:
             self.log(f"\n[启动器] 已终止 {self.label()} 进程树（含子进程，端口已释放）\n")

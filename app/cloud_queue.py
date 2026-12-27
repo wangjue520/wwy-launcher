@@ -1,9 +1,10 @@
 """Per-instance transfer workers. Only local descriptors, never credentials or URLs, go to disk."""
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import threading
 import time
 import uuid
@@ -124,6 +125,7 @@ class Transfers:
         self.active = {}
         self.paused = set()
         self.epochs = {}
+        self.staging = set()
         self.warning = ""
         if self.path.exists():
             try:
@@ -147,6 +149,34 @@ class Transfers:
                 self.warning = "队列文件损坏，已尝试保留原文件"
                 with suppress(OSError):
                     self.path.rename(self.path.with_suffix(".invalid-" + uuid.uuid4().hex))
+        if not self.warning:
+            self.sweep()
+
+    @contextmanager
+    def stage(self):
+        """内置浏览器下载后要传到云端的文件先放这里；队列里还有没传完的记录指着它就不删"""
+        folder = self.path.parent/"browser"/uuid.uuid4().hex
+        folder.mkdir(parents=True)
+        with self.cv:
+            self.staging.add(folder.name)
+        try:
+            yield str(folder)
+        finally:
+            with self.cv:
+                self.staging.discard(folder.name)
+            self.sweep()
+
+    def sweep(self):
+        root = self.path.parent/"browser"
+        with self.cv:
+            used = set(self.staging)
+            for r in self.rows:
+                if r["status"] != "done":
+                    used.update(Path(p).parent.name for p in r["_args"].get("paths") or [])
+            with suppress(OSError):
+                for folder in list(root.iterdir()):
+                    if folder.name not in used:
+                        shutil.rmtree(folder, ignore_errors=True)
 
     def _save(self):
         keep = sorted((r for r in self.rows if r["status"] == "done"), key=lambda r:r["finished"])
@@ -163,7 +193,8 @@ class Transfers:
 
     def _emit(self, rows):
         with suppress(Exception):
-            self.s.owner._emit("cloud_queue", "update", items=[public(r) for r in rows])
+            self.s.owner._emit("cloud_queue", "update", items=[public(r) for r in rows],
+                                paused=sorted(self.paused), warning=self.warning)
 
     def _changed(self, rows):
         self.cv.notify_all()
@@ -301,6 +332,7 @@ class Transfers:
             with self.cv:
                 self.workers.discard(iid)
                 self.active.pop(iid, None)
+                self.sweep()
                 if any(r["iid"] == iid and r["status"] == "queued" for r in self.rows):
                     self._start(iid)
                 with self.s._lock:
@@ -396,6 +428,7 @@ class Transfers:
                 self.rows[:] = [r for r in self.rows if r["status"] not in ENDED or (iid and r["iid"] != iid)]
                 self.paused.intersection_update(r["iid"] for r in self.rows if r["status"] == "queued")
                 self._changed([])
+                self.sweep()
                 return dict(ok=True)
             row = self._find(req.get("id"))
             if op == "queue_move":

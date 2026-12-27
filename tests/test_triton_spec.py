@@ -12,7 +12,8 @@ import webview_api as wa  # noqa: E402
 
 class TritonSpecTest(unittest.TestCase):
     def test_known_versions(self):
-        cases = {"2.6.0": 2, "2.9.1+cu128": 5, "2.10.0": 6, "2.11.0": 6, "2.12.0": 7, "2.13.0+cu130": 7, "2.14.1": 8}
+        cases = {"2.6.0": 2, "2.9.1+cu128": 5, "2.10.0": 6, "2.11.0": 6, "2.12.0": 7, "2.13.0+cu130": 7, "2.14.1": 8,
+                 "2.15.0+cu134": 9, "2.16.0": 9}
         for torch_ver, minor in cases.items():
             self.assertEqual(wa._triton_spec_for_torch(torch_ver), f"triton-windows>=3.{minor},<3.{minor + 1}", torch_ver)
 

@@ -176,13 +176,16 @@ def child_env(cfg):
 
     SD_WEBUI_RESTARTING=1：Forge / A1111 的 webui.py 看到它就不执行「启动时打开浏览器」
     （WebUI 设置里那一项默认是开的，不带参数也会开），别的地方不读这个变量。
-    BROWSER：Python 的 webbrowser 模块优先用它，插件里自己开网页的也会跟着用指定的浏览器。"""
+    BROWSER：Python 的 webbrowser 模块优先用它，插件里自己开网页的也会跟着用指定的浏览器。
+    写成 "路径" %s & 这种带 & 的命令行：只写路径的话 webbrowser 会一直等到浏览器关掉才返回，插件就卡死了。"""
     mode = effective_mode(cfg)
     if mode == "system":
-        return {}
+        # 用户关掉了「启动成功后自动在浏览器打开」：WebUI 自己那份默认开着，不压住的话照样弹
+        quiet = not cfg.get("auto_open_browser_on_ready", True) and not cfg.get("autolaunch")
+        return {"SD_WEBUI_RESTARTING": "1"} if quiet else {}
     env = {"SD_WEBUI_RESTARTING": "1"}
     if mode == "custom":
-        env["BROWSER"] = custom_path(cfg)
+        env["BROWSER"] = f'"{custom_path(cfg)}" %s &'
     return env
 
 
@@ -222,15 +225,26 @@ def describe(cfg):
 # 打开
 # ------------------------------------------------------------
 
+def hide(text, url):
+    """写日志用：网址的参数里可能带着访问令牌（云端的 Jupyter 等），只留到路径"""
+    from urllib.parse import urlsplit
+    try:
+        p = urlsplit(url)
+        short = f"{p.scheme}://{p.hostname or ''}{f':{p.port}' if p.port else ''}{p.path}"
+    except ValueError:
+        short = "（网址）"
+    return str(text).replace(url, short)
+
+
 def _open_system(url):
     """webbrowser.open 找不到能用的浏览器时是返回 False，不抛异常——两种都算没打开"""
     try:
         ok = bool(webbrowser.open(url))
     except Exception as e:
-        print(f"[浏览器] 用系统默认浏览器打开 {url} 失败: {type(e).__name__}: {e}", flush=True)
+        print(hide(f"[浏览器] 用系统默认浏览器打开 {url} 失败: {type(e).__name__}: {e}", url), flush=True)
         return False
     if not ok:
-        print(f"[浏览器] 系统里没有能打开 {url} 的默认浏览器", flush=True)
+        print(hide(f"[浏览器] 系统里没有能打开 {url} 的默认浏览器", url), flush=True)
     return ok
 
 
@@ -310,11 +324,11 @@ def open_page(api, url):
             _open_custom(custom_path(cfg), url)
             return "custom"
         except OSError as e:
-            print(f"[浏览器] 用指定的浏览器打开失败（{e}），改用系统默认浏览器", flush=True)
+            print(hide(f"[浏览器] 用指定的浏览器打开失败（{e}），改用系统默认浏览器", url), flush=True)
     elif mode == "embedded" and is_instance_page(url):
         try:
             _open_embedded(api, url)
             return "embedded"
         except Exception as e:
-            print(f"[浏览器] 内置浏览器打开失败（{type(e).__name__}: {e}），改用系统默认浏览器", flush=True)
+            print(hide(f"[浏览器] 内置浏览器打开失败（{type(e).__name__}: {e}），改用系统默认浏览器", url), flush=True)
     return "system" if _open_system(url) else ""

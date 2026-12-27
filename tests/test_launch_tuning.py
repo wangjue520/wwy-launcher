@@ -108,6 +108,10 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(lt.comfy_bat_args(bat),
                          ["--windows-standalone-build", "--fast", "fp16_accumulation", "--use-sage-attention"])
         self.assertEqual(lt.comfy_bat_args("echo hi\npause\n"), [])
+        for tail in ("> run.log 2>&1", "2>err.txt", "|| pause", "& pause", ">>a.log"):
+            self.assertEqual(lt.comfy_bat_args("python -s main.py --port 81 --fast " + tail), ["--port", "81", "--fast"], tail)
+        self.assertEqual(lt.comfy_bat_args('python main.py --output-directory "D:\\a & b" --fast'),
+                         ["--output-directory", '"D:\\a & b"', "--fast"])
 
     def test_webui_bat_last_assignment_wins(self):
         bat = "@echo off\nset PYTHON=\nREM set COMMANDLINE_ARGS=--lowvram\n" \

@@ -147,6 +147,20 @@ def _save_cache(data):
         pass
 
 
+def wheel_py_re(pytag):
+    """
+    文件名里「Python 标签-ABI 标签」那一段的正则：pytag（cp313 等）的环境装得了的都算。
+    除了 cp313-cp313，还有通用包：py3-none（torchvision 从 0.29.2+cu134 起就是这样发的）、cp312-abi3。
+    以前只认 cp313 开头的，新的 torchvision 明明在索引里却判成「没有」，整个预下载作废。
+    不含无 GIL 版（cp313t），普通 Python 装不了。
+    """
+    m = re.match(r"^cp3(\d+)$", pytag or "")
+    if not m:
+        return re.escape(pytag or "")
+    lower = "|".join(f"cp3{i}" for i in range(2, int(m.group(1)) + 1))
+    return rf"(?:{pytag}-{pytag}m?|(?:py2\.)?py3-none|(?:{lower})-abi3)"
+
+
 def _index_versions(index_base, name, tag, pytag=None):
     """索引页里 {name} 在该 tag 下有 Windows wheel 的版本号集合（不含 +tag）；失败返回 None。
     给了 pytag 就只算该 Python 版本能装的（cp313 的环境装不了只有 cp312 的 wheel）"""
@@ -157,8 +171,8 @@ def _index_versions(index_base, name, tag, pytag=None):
     except Exception:
         return None
     vers = set()
-    py = re.escape(pytag) + "-" if pytag else ""
-    pat = re.compile(rf"{re.escape(name)}-([0-9][0-9a-z.]*)(?:\+|%2B){re.escape(tag)}-{py}[^\"#]*win_amd64\.whl",
+    py = wheel_py_re(pytag) + "-" if pytag else "[^\"#]*"
+    pat = re.compile(rf"{re.escape(name)}-([0-9][0-9a-z.]*)(?:\+|%2B){re.escape(tag)}-{py}win_amd64\.whl",
                      re.IGNORECASE)
     for m in pat.finditer(r.text):
         vers.add(m.group(1))
@@ -189,7 +203,8 @@ def resolve_specs(specs, new_tag, index_bases, pytag=None, log=None):
     所有索引都联不上时（离线）返回同版本号直接换 tag，(specs, None)。
     """
     base_ver = {n: v.split("+", 1)[0] for n, v in specs}
-    key = f"{new_tag}|{pytag or ''}|" + ",".join(f"{n}=={v}" for n, v in sorted(base_ver.items()))
+    # 开头的 2：匹配规则改过（见 wheel_py_re），旧规则下记的「没有」不能接着用 7 天
+    key = f"2|{new_tag}|{pytag or ''}|" + ",".join(f"{n}=={v}" for n, v in sorted(base_ver.items()))
     cache = _load_cache()
     hit = cache.get(key)
     if hit and time.time() - hit.get("t", 0) < _CACHE_TTL and hit.get("base") in index_bases:
@@ -516,13 +531,43 @@ def candidate_tags(wanted_tag, driver=None):
     return out or [first]
 
 
+# WebUI 要的 torch 没有老卡 / 旧驱动能用的构建时，最多往回退几个小版本
+MAX_STEP_BACK = 3
+
+
+def _older_specs(specs, back):
+    """specs 的 torch 往回退 back 个小版本（补丁号不限，配套的 torchvision 由 resolve_specs 挑）；退不了返回 None"""
+    m = re.match(r"^(\d+)\.(\d+)\.", dict(specs).get("torch", ""))
+    if not m or int(m.group(2)) - back < 0:
+        return None
+    return [(n, f"{m.group(1)}.{int(m.group(2)) - back}.x" if n == "torch" else "0") for n, _v in specs]
+
+
+def keep_installed(ver, itag, target_torch, wanted_torch, driver=None):
+    """
+    换装的目标是「往回退」选出来的时，环境里已经装着的 torch 能不能就这么用着：
+    显卡、驱动都带得动，版本也在允许退的范围里就行，不为了差一个小版本再下 3GB。
+    """
+    def minor(v):
+        m = re.match(r"^(\d+)\.(\d+)", v or "")
+        return (int(m.group(1)), int(m.group(2))) if m else None
+    have, target, want, need = minor(ver), minor(target_torch), minor(wanted_torch), tag_cuda(itag)
+    if not (have and target and want and need) or target == want:
+        return False
+    driver = driver if driver is not None else driver_cuda_version()
+    return (have[0] == want[0] and 0 <= want[1] - have[1] <= MAX_STEP_BACK
+            and gpu_tag_mismatch(itag) is None and (not driver or need[0] <= driver[0]))
+
+
 def resolve_compat(spec_sets, wanted_tag, bases_for, pytag=None, driver=None, log=None):
     """
     在候选 tag 里找第一个真有 wheel 的组合。
     spec_sets：按优先顺序的 torch 规格列表（第一个是 WebUI 的主规格，后面是它代码里
                自己写着的备选版本，比如 Neo 给 Nunchaku 用的 torch 2.11）
     bases_for(tag) → 该 tag 的索引地址列表
-    先保证 torch 版本不变（主规格在所有候选 tag 上都试一遍），实在没有才退到备选版本。
+    先保证 torch 版本不变（主规格在所有候选 tag 上都试一遍），实在没有才退到备选版本，
+    备选也没有再往回退几个小版本：torch 2.15 起不发 CUDA 12 的包，Neo 换到 2.15 之后
+    GTX 10 系和驱动旧的机器一个能装的都找不到，而 2.14 的 cu126 是能用的。
     返回 (specs, tag, base)；全部没有返回 (None, 首选 tag, 联上过的索引)；全部联不上（离线）
     时按首选 tag 原样换版本号返回 (specs, tag, None)，和以前的行为一致。
     """
@@ -541,6 +586,12 @@ def resolve_compat(spec_sets, wanted_tag, bases_for, pytag=None, driver=None, lo
                 reached = base
     if reached is None and offline:
         return offline[0], offline[1], None
+    for back in range(1, MAX_STEP_BACK + 1):
+        older = _older_specs(spec_sets[0], back) if spec_sets else None
+        for t in tags if older else ():
+            got, base = resolve_specs(older, t, bases_for(t), pytag)
+            if got and base:
+                return got, t, base
     return None, tags[0], reached
 
 

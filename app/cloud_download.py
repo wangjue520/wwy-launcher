@@ -15,6 +15,18 @@ import cloud_transport as ct
 from cloud_transport import CloudError
 
 
+def _publish(part, dest):
+    """下好的文件换成正式名字，已经有同名的就抛 FileExistsError，绝不覆盖"""
+    try:
+        os.link(part, dest)
+    except FileExistsError:
+        raise
+    except OSError:           # exFAT 移动硬盘、U 盘不支持硬链接；Windows 的 rename 也不会覆盖已有文件
+        if os.name != "nt":
+            raise
+        os.rename(part, dest)
+
+
 class Pool:
     def __init__(self, dial, width=8, idle=90):
         self.dial, self.width, self.idle = dial, width, idle
@@ -187,7 +199,7 @@ class Pool:
             if part.stat().st_size != size or h.hexdigest() != sha:
                 raise CloudError("多路直传 · 下载大小或 SHA-256 校验失败")
             check()
-            os.link(part, dest)
+            _publish(part, dest)
         except ct.TransferBusy:
             check()
             if completed:

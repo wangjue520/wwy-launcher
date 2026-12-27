@@ -93,10 +93,10 @@
 
     // 开着几个标签页时只让最后用过的那个去取（浏览器对同一地址最多 6 个连接，每页挂一个会互相堵死）
     let focused = document.hasFocus() ? Date.now() : 0;
-    let steal = false, abort = null, queue = null;
+    let steal = false, abort = null, queue = null, held = false;
     function touch() {
         focused = Date.now();
-        if (abort) return;
+        if (held) return;
         steal = true;
         if (queue) queue.abort();      // 正在排队：别等了，直接接过来
     }
@@ -109,15 +109,31 @@
             finally { abort = null; }
         };
         if (!navigator.locks) return ask();
+        if (!held) await hold();
+        if (!held) return null;
+        try {
+            return await ask();
+        } catch (e) {
+            if (e && e.name === "AbortError") return null;                                 // 让给了别的标签页
+            throw e;
+        }
+    }
+    // 拿到以后一直占着，别的标签页被点到时才让出去：每取一次就放手的话，排在后面的旧标签页会轮到
+    function hold() {
         queue = steal ? null : new AbortController();
         const opt = steal ? { steal: true } : { signal: queue.signal };
         steal = false;
-        try {
-            return await navigator.locks.request("wwy-launcher-bridge", opt, ask);
-        } catch (e) {
-            if (e && e.name === "AbortError") { if (abort) abort.abort(); return null; }   // 让给了别的标签页
-            throw e;
-        }
+        return new Promise((ready) => {
+            navigator.locks.request("wwy-launcher-bridge", opt, () => {
+                held = true;
+                ready();
+                return new Promise(() => {});
+            }).catch(() => {
+                held = false;
+                if (abort) abort.abort();
+                ready();
+            });
+        });
     }
 
     // 启动器刚把模型传上去：按一下页面自带的刷新按钮，列表里就有了

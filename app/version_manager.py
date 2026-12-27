@@ -375,7 +375,7 @@ def dirty_files(git_exe, repo, env=None):
     return files
 
 
-def local_info(git_exe, repo, env=None, with_dirty=True):
+def local_info(git_exe, repo, env=None, with_dirty=True, known_tags=()):
     """
     仓库当前状态。没有 .git → {"is_git": False}
     branch 为空表示「固定在某个版本」（detached HEAD）
@@ -402,6 +402,12 @@ def local_info(git_exe, repo, env=None, with_dirty=True):
     if not info["tag"]:
         rc, near = capture(git_exe, repo, ["describe", "--tags", "--abbrev=0", "HEAD"], env)
         info["near_tag"] = near if rc == 0 else ""
+        # 本地只有切换时单独拉过的标签（回退过一次 2.33 再回最新，会说成「最近是 2.33」）：
+        # 检查更新时拿到过完整列表的，从新到旧找第一个真正在当前提交之前的
+        for t in list(known_tags)[:12]:
+            if capture(git_exe, repo, ["merge-base", "--is-ancestor", t["commit"], "HEAD"], env)[0] == 0:
+                info["near_tag"] = t["name"]
+                break
     rc, sh = capture(git_exe, repo, ["rev-parse", "--is-shallow-repository"], env)
     info["shallow"] = sh == "true"
     info["remote"] = normalize_url(read_remote_url(repo))

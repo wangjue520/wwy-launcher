@@ -16,10 +16,9 @@ def connection_error(exc):
 
 class Remembered:
     """启动器重启前连着的通道，只剩端口号：没有监听口，连回去时按这个本机端口重新开。"""
-    kind = ai = None
 
-    def __init__(self, local, port):
-        self.local, self.port = local, port
+    def __init__(self, local, port, kind=None, ai=False):
+        self.local, self.port, self.kind, self.ai = local, port, kind, ai
 
 
 class Connections:
@@ -300,7 +299,9 @@ class Connections:
                         or iid in self.s.tunnels or iid in self.lost):
                     continue
                 local, port = saved[iid]
-                self.lost[iid] = Remembered(local, port)
+                # 是哪种应用、开没开本机 AI 也要带上，不然连回来以后「发送」、本机界面和 AI 转发都不认得它
+                kind = (item.get("profile") or {}).get("kind") or item.get("hint") or None
+                self.lost[iid] = Remembered(local, port, kind, iid in self.s.ai_instances)
 
     def tend(self):
         """看一遍：主连接断了的通道挂起（端口不关），再把挂起的连回去。连不上就隔一会儿再试；

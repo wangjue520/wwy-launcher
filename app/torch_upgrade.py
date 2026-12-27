@@ -92,6 +92,11 @@ def _find_backup(py):
     return None
 
 
+def _whole(bak):
+    """留着的旧版还能不能用来换回：torch 本体和它的版本信息都在"""
+    return os.path.isfile(os.path.join(bak, "torch", "__init__.py")) and bool(installed(bak).get("torch"))
+
+
 def _read_info(bak):
     try:
         with open(os.path.join(bak, "info.json"), encoding="utf-8") as f:
@@ -127,7 +132,7 @@ def status(cfg, py):
     if os.name != "nt" or not py or cfg.get("gpu_backend") == "rocm":
         return None
     found = _find_backup(py)
-    if found and found[2].get("done") and installed(found[0]).get("torch") == found[2].get("to"):
+    if found and found[2].get("done") and _whole(found[1]) and installed(found[0]).get("torch") == found[2].get("to"):
         info = found[2]
         return {"state": "upgraded", "version": info.get("to", ""), "old": info.get("from", ""),
                 "gb": round((info.get("size") or 0) / 1024 ** 3, 1)}
@@ -246,8 +251,17 @@ def restore_dir(sp, bak, info):
     if info.get("moved"):
         shutil.rmtree(junk, ignore_errors=True)
         os.makedirs(junk, exist_ok=True)
-        for p in _entries(sp, [n for n in info.get("names") or [] if n in FAMILY]):
-            _move(p, os.path.join(junk, os.path.basename(p)))
+        # 先记成「没换完」再动：已经换成功的（done=True）换回途中断电，下次启动才知道要接着搬
+        _write_info(bak, dict(info, done=False))
+        try:
+            for p in _entries(sp, [n for n in info.get("names") or [] if n in FAMILY]):
+                _move(p, os.path.join(junk, os.path.basename(p)))
+        except OSError:
+            # 有文件被占用：已经挪开的放回去，还是换之前的样子（放不回去就保持「没换完」，下次启动接着搬）
+            for n in os.listdir(junk):
+                _move(os.path.join(junk, n), os.path.join(sp, n))
+            _write_info(bak, info)
+            raise
         _write_info(bak, dict(info, moved=False, done=False))
     for n in os.listdir(bak):
         if n not in ("info.json", "info.json.tmp"):
@@ -267,6 +281,8 @@ def revert(py):
     if not found:
         raise UpgradeError("没有找到留着的旧版 torch")
     sp, bak, info = found
+    if info.get("done") and not _whole(bak):
+        raise UpgradeError("留着的旧版 torch 不完整（可能删到一半），换不回去，现在的版本没有动")
     try:
         restore_dir(sp, bak, info)
     except OSError as e:
@@ -279,20 +295,24 @@ def drop_backup(py):
     found = _find_backup(py)
     if not found or not found[2].get("done"):
         return False
-    shutil.rmtree(found[1], ignore_errors=True)
-    return not os.path.isdir(found[1])
+    # 先改名再删：删到一半有文件被占用时，剩下的残缺目录不能再被当成「可以换回」的旧版
+    gone = found[1] + "_del"
+    shutil.rmtree(gone, ignore_errors=True)
+    try:
+        os.rename(found[1], gone)
+    except OSError:
+        return False
+    shutil.rmtree(gone, ignore_errors=True)
+    return not os.path.isdir(gone)
 
 
 def recover(py, log):
-    """启动实例前调：上次换到一半就断了的话，把旧版搬回去"""
+    """启动实例前调：上次换到一半就断了的话，把旧版搬回去。搬不回去抛 UpgradeError：环境是半截的，不能启动"""
     found = _find_backup(py)
     if not found or found[2].get("done"):
         return False
     log("[启动器] 上次升级 torch 没做完，先换回原来的版本 ...\n")
-    try:
-        log(f"[启动器] 已换回 torch {revert(py)}\n")
-    except UpgradeError as e:
-        log(f"[启动器] {e}\n")
+    log(f"[启动器] 已换回 torch {revert(py)}\n")
     return True
 
 
@@ -312,6 +332,48 @@ def check_torch(py, env):
     """真的用显卡算一次；返回 (能用, 输出的最后一行)"""
     ok, text = _run(py, _CHECK, env)
     return ok and "TORCH_OK" in text, (text.splitlines() or [""])[-1]
+
+
+_DEPS = """
+import json, importlib.metadata as m
+from pip._vendor.packaging.requirements import Requirement
+from pip._vendor.packaging.utils import canonicalize_name as norm
+have, torch_family = {}, ("torch", "torchvision", "torchaudio")
+for d in m.distributions():
+    if d.metadata["Name"] and d.version:
+        have.setdefault(norm(d.metadata["Name"]), d)
+lack, old = [], []
+for name in torch_family:
+    for r in (have[name].requires or []) if name in have else []:
+        r = Requirement(r)
+        if norm(r.name) in torch_family or (r.marker and not r.marker.evaluate({"extra": ""})):
+            continue
+        d = have.get(norm(r.name))
+        spec = r.name + str(r.specifier)
+        if d is None:
+            lack.append(spec)
+        elif not r.specifier.contains(d.version, prereleases=True):
+            old.append(f"{r.name} {d.version}（要 {r.specifier}）")
+pins = []
+for n, d in have.items():
+    try:
+        pins.append(str(Requirement(f"{n}=={d.version}")))
+    except Exception:
+        pass
+print("DEPS " + json.dumps([sorted(set(lack)), sorted(set(old)), pins]))
+"""
+
+
+def dep_state(py, env):
+    """新版 torch 三件套要的依赖 → (没装的 ['sympy>=1.13'], 版本不合的 [说明], 现有的全部包 ['a==1'])。查不出来都给空"""
+    ok, text = _run(py, _DEPS, env)
+    for line in text.splitlines() if ok else ():
+        if line.startswith("DEPS "):
+            try:
+                return tuple(json.loads(line[5:]))
+            except ValueError:
+                break
+    return [], [], []
 
 
 def bound_ok(py, sp, env, names=None):

@@ -195,12 +195,13 @@ class BusyLink(unittest.TestCase):
         (home/"tunnels.json").write_text(json.dumps({"abc": remote}), encoding="utf-8")
         self.s.links.forget("abc")                        # 相当于启动器退出：通道全关
         self.assertTrue(self.tunnel._closed)
-        self.s.links.seed([dict(self.info), dict(id="other", status="running"), dict(id="off", status="stopped")])
+        self.s.links.seed([dict(self.info, profile={}, hint="comfy"), dict(id="other", status="running"), dict(id="off", status="stopped")])
         self.assertEqual(list(self.s.links.lost), ["abc"])
         with mock.patch.object(ct, "remote", return_value={"gpu": 1}):
             self.s.links.tend()
         tunnel = self.s.tunnels["abc"]
         self.assertEqual((tunnel.local, tunnel.port), (local, remote))
+        self.assertEqual(tunnel.kind, "comfy", "不知道是哪种应用，发送会发成 WebUI")
         self.assertEqual(self.page(tunnel.url), b"page")
 
     def test_silent_link_is_replaced(self):
