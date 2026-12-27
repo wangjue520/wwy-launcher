@@ -258,8 +258,14 @@ class Api(unittest.TestCase):
     def test_remove_source_keeps_files_unless_asked(self):
         self.put("r/a.safetensors", b"x")
         self.scan()
-        with mock.patch.object(outputs.dg, "_under", lambda p, d: True), \
-                mock.patch.object(outputs.ml, "send_to_trash", side_effect=lambda p: os.remove(p) or True) as trash:
+        p = self.root/"run"/"r"/"a.safetensors"
+        rec = self.root/"app"/"launcher_data"/"cloud"/"outputs"/"t"/".synced"
+        rec.mkdir(parents=True)
+        (rec/"a.json").write_text(json.dumps(dict(path=str(p), size=1, mtime=p.stat().st_mtime)), encoding="utf-8")
+        self.patch_app = mock.patch.object(outputs, "APP_DIR", str(self.root/"app"))
+        self.patch_app.start()
+        self.addCleanup(self.patch_app.stop)
+        with mock.patch.object(outputs.ml, "send_to_trash", side_effect=lambda p: os.remove(p) or True) as trash:
             self.assertTrue(outputs._api_outputs_source_remove(self.me, "xgc:t")["ok"])
             trash.assert_not_called()
             self.assertTrue(outputs._api_outputs_source_remove(self.me, "local1", True)["ok"])   # 本机实例从不删文件

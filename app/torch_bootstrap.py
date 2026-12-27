@@ -19,12 +19,13 @@ import sys
 
 import requests
 
+import cuda_compat
 import portable_env as pe
 
 # 索引页里 wheel 链接形如：
 #   <a href=".../torch-2.13.0%2Bcu130-cp311-cp311-win_amd64.whl#sha256=...">
 _WHEEL_LINK_RE = re.compile(
-    r'href="([^"#]*?/({name}-[^"#]+?-{pytag}[^"#]*?win_amd64\.whl))(?:#sha256=([0-9a-f]{64}))?"',
+    r'href="([^"#]*?/({name}-[^"#]+?-{pytag}-win_amd64\.whl))(?:#sha256=([0-9a-f]{64}))?"',
     re.IGNORECASE)
 
 _DOWNLOAD_TIMEOUT = 30  # 索引页请求超时
@@ -136,7 +137,7 @@ def _resolve_wheel(index_base, name, version, pytag, log):
     resp = requests.get(page_url, timeout=_DOWNLOAD_TIMEOUT)
     resp.raise_for_status()
     pattern = _WHEEL_LINK_RE.pattern.replace("{name}", re.escape(name)).replace(
-        "{pytag}", re.escape(pytag))
+        "{pytag}", cuda_compat.wheel_py_re(pytag))
     for href, fname, sha in re.findall(pattern, resp.text):
         # 文件名里的版本号必须精确匹配（torch-2.13.0+cu130 或 %2B 编码）
         ver_norm = version.replace("+", "%2b").lower()
@@ -147,9 +148,9 @@ def _resolve_wheel(index_base, name, version, pytag, log):
     return None, None
 
 
-def _pip_install_local(python_exe, wheel_paths, cfg, log):
+def _pip_install_local(python_exe, wheel_paths, cfg, log, extra=()):
     """把下载好的 wheel 本地装进目标环境。torch 的依赖（filelock/sympy 等）
-    从 pip 索引补，走镜像。"""
+    从 pip 索引补，走镜像。extra：另外加给 pip install 的参数"""
     env = {k: v for k, v in os.environ.items()
            if not k.startswith("PIP_") and k not in ("PYTHONHOME", "PYTHONPATH")}
     env["PIP_CONFIG_FILE"] = os.devnull
@@ -172,7 +173,7 @@ def _pip_install_local(python_exe, wheel_paths, cfg, log):
         if url:
             e["PIP_INDEX_URL"] = url
         r = subprocess.run(
-            [python_exe, "-m", "pip", "install", *wheel_paths],
+            [python_exe, "-m", "pip", "install", *extra, *wheel_paths],
             capture_output=True, timeout=1800, env=e,
             creationflags=0x08000000 if os.name == "nt" else 0)
         if r.returncode == 0:

@@ -83,7 +83,7 @@
   const goPage=n=>App.showPage?.(n);
   let cfgSupported=null,cfgCmd={},cfgRestart="";
   let lastKey="",syncTimer=0,syncGeneration=0,syncText="",lastStatus="",targetSerial=0;
-  let modelSource="cloud",syncEnabled=true,mirror={webui:true,comfy:false,trainer:true},relay="auto",finishing=false,abortFinish=false;
+  let modelSource="cloud",syncEnabled=true,mirror={webui:true,comfy:false,trainer:true},relay="auto",finishing=new Map();
   let refreshPending=false, refreshEpoch=0, lastRefresh=0, lastAttempt=0, refreshError="";
   const refreshPages=["instances","launch","versions","deploy"];
   function refreshStatus(){
@@ -155,7 +155,7 @@
   /* 输出同步由后端负责：所有在运行的实例一起实时同步，换实例、切回本地都不停。这里只显示当前实例的同步状态 */
   let syncStates={}, savedCurrent="";
   function resetSync(){
-    if(finishing)return;
+    if(finishing.has(iid()))return;
     const i=current();
     if(enabled&&online&&isOn(i)&&syncEnabled&&!names[kindOf(i)]){updateSync("请先识别应用类型");return;}
     if(!enabled||!online||!isOn(i)||!syncEnabled){updateSync(!syncEnabled?"自动同步已关闭":"未运行 · 显示已同步的输出");return;}
@@ -169,7 +169,7 @@
   }
   async function finishOutputs(target){
     clearTimeout(syncTimer);++syncGeneration;
-    finishing=true;abortFinish=false;
+    const job={abort:false};finishing.set(target.iid,job);     // 每台实例各算各的：取消排队不能把另一台的关机取消掉
     let offset=0,timeout;
     const end=Date.now()+30000;
     notice("关机前正在核对新输出…");
@@ -180,15 +180,15 @@
           new Promise(resolve=>{timeout=setTimeout(()=>resolve(null),Math.max(1,end-Date.now()));})
         ]);
         clearTimeout(timeout);
-        if(abortFinish)return false;
+        if(job.abort)return "abort";
         if(r?.copied)App.pages.outputs?.cloudChanged?.();
         if(r?.ok&&!r.more&&!r.pending)return true;
         if(!r?.ok&&!r?.busy)break;
         offset=r.offset||0;
         if(r.busy||r.pending)await new Promise(resolve=>setTimeout(resolve,1000));
-      }while(!abortFinish&&Date.now()<end);
-    }catch(e){}finally{clearTimeout(timeout);finishing=false;}
-    return false;
+      }while(!job.abort&&Date.now()<end);
+    }catch(e){}finally{clearTimeout(timeout);finishing.delete(target.iid);}
+    return job.abort?"abort":false;
   }
   function statePill(i){
     if(i&&busyFor(i.id))return `<span class="status-pill" data-state="starting" title="${esc(taskText(i.id))}"><span class="dot"></span>处理中</span>`;
@@ -312,6 +312,7 @@
       r=await call("bridge_install",{iid:i.id,root:r.choices[+pick.slice(1)]});
     }
     if(!r?.ok||r.choices||r.warning)return;
+    if(r.busy===null&&r.can_restart)return App.toast("插件已装好。查不到云端有没有在跑图，确认没有任务后点「重启应用」生效","ok",8000);
     if(r.busy)return App.toast("插件已装好。云端正在跑图，跑完后点「重启应用」生效","ok",6000);
     if(r.can_restart)return call("restart_app",{iid:i.id});
     if(r.ready)return call("open",{iid:i.id});
@@ -418,8 +419,10 @@
     if(cfgSupported&&cfgCmd[i.id]!=null)return cfgCmd[i.id]||"（默认）";
     return [...opts().flags,el("port").value?"--port "+el("port").value:""].filter(Boolean).join(" ")||"（默认）";
   }
-  function supportCfg(ok){
-    cfgSupported=ok;
+  function supportCfg(ok,r){
+    // 单台实例读不出来（还没识别类型、是训练器）不等于后端不支持：只有后端说不认识这个操作才以后都不问
+    if(ok)cfgSupported=true;
+    else if(/^未知操作/.test(r?.error||""))cfgSupported=false;
     document.body.classList.toggle("x-cfg",ok);
   }
   async function loadCmd(id){
@@ -427,7 +430,7 @@
     let r=null;
     try{r=await App.api.cloud_request("config_get",{iid:id});}catch(e){r=null;}
     const ok=!!(r&&r.ok!==false&&r.config);
-    supportCfg(ok);
+    if(id===iid())supportCfg(ok,r);
     if(ok)cfgCmd[id]=r.cmd_args??"";
     if(el("command")&&id===iid())el("command").textContent=commandText(current());
   }
@@ -600,7 +603,7 @@
       <div id="x-provider"></div><div class="hint">云端已有的同一文件直接跳过；启动器目录里认得的模型由云端直接下载。中转成功或失败都会清理临时文件。</div>
       <label class="chk-row"><input type="checkbox" id="x-ai-enabled"><i></i><span>当前实例的 WWY 插件使用本机 AI 接口</span></label>
       <div class="hint" id="x-ai-state"></div><div class="hint">翻译、提示词和训练器诊断跟随启动器 AI 设置。看图优先用图片反推 API。切回本地或切换实例后暂停。仅对可信实例启用，调用按你的服务商计费。</div>
-      <label class="chk-row"><input type="checkbox" id="x-sync-enabled" checked><i></i><span>自动同步当前实例的输出到本机</span></label>
+      <label class="chk-row"><input type="checkbox" id="x-sync-enabled" checked><i></i><span>自动同步所有运行中实例的输出到本机</span></label>
       <div class="x-row" id="x-mirror"><span>本机界面</span>${Object.entries(names).map(([k,n])=>`<label class="chk-row"><input type="checkbox" data-x-mirror="${k}"><i></i><span>${n}</span></label>`).join("")}</div>
       <div class="hint">打开后，云端应用的网页由启动器在本机提供，线路上只传参数和结果，打开和操作会快很多。脚本、插件和批量节点仍在云端运行，参数原样发过去。网页里的大图先显示压缩预览，下载和同步的是原图。ComfyUI 的插件差异较大，默认关闭，遇到界面不对可随时关掉。</div>
       <div class="x-row"><span>同步到</span><span class="x-sync-path x-flex" id="x-sync-path"></span><button class="btn btn-sm" id="x-sync-folder">更改…</button></div><div class="hint">每个实例可以各选一个文件夹，云端的 txt2img-images、img2img-images 等分类原样保留。图片、音视频和训练器生成的 safetensors 都会同步。关闭同步不删除本机文件。</div><div class="action-row" id="x-login-actions"></div></div></div>`);
@@ -653,12 +656,18 @@
       if(act!=="switch")el(act).click();
     };
     on("save-opts",async()=>{
-      const r=await cloudOp("save_options");
-      if(r?.ok){current().profile=r.profile;lastKey="";choose();cards();resetSync();}
+      const id=iid(),r=await cloudOp("save_options"),i=items.find(x=>x.id===id);
+      if(!r?.ok||!i)return;
+      i.profile=r.profile;       // 等的时候可能已经换到别的实例：只改原来那台
+      if(i===current()){lastKey="";choose();resetSync();}
+      cards();
     });
     on("detect",async()=>{
-      const r=await cloudOp("detect_kind");
-      if(r?.ok){current().profile=r.profile;choose();cards();}
+      const id=iid(),r=await cloudOp("detect_kind"),i=items.find(x=>x.id===id);
+      if(!r?.ok||!i)return;
+      i.profile=r.profile;
+      if(i===current())choose();
+      cards();
     });
     on("pick",async()=>{
       const r=await App.api.choose_files(["模型 (*.safetensors;*.ckpt;*.pt;*.pth;*.bin;*.onnx;*.gguf;*.sft)"],true);
@@ -748,7 +757,7 @@
       if(items.some(i=>i.id===id))el("instance").value=id;
       else if(refreshing&&hadItems&&items.length){
         el("instance").prepend(new Option("当前实例已移除，请重新选择",""));
-        el("instance").value="";
+        el("instance").value="";document.body.classList.remove("x-cfg");
         if(previous)App.toast("原实例已不在列表中，请重新选择目标","error",5000);
       }
       el("new").open=refreshing?expanded:!items.length;
@@ -781,7 +790,6 @@
       el("result").hidden=false;
       el("result").textContent=r.plugins?r.plugins.join("\n")||"未发现插件":r.log;
     }
-    if(r.files)showFiles(r.files);
     strips();
   }
   /* 某个任务的进度：记进它自己的任务表；是当前实例（或账号级操作）才显示在状态栏，别的实例写日志时带上名字 */
@@ -812,7 +820,8 @@
         const p=await request("status",{});
         if(result||!p)return;
         // 新后端按实例给进度（tasks）；老后端只有一份 status / live_state
-        const t=p.tasks?(key?p.tasks[key]:null):p;
+        // 部署拿到实例 ID 后，后端把任务改挂在实例名下
+        const t=p.tasks?(key?p.tasks[key]||(key==="deploy"?Object.values(p.tasks).find(x=>x.op==="deploy"):null):null):p;
         if(!t?.status)return;
         const live=p.tasks?t.live_state:(p.current===key?p.live_state:"");
         const i=target();
@@ -839,18 +848,21 @@
       }
       if(op==="release"&&syncEnabled&&names[kindOf(i)]&&key===iid()){
         const complete=await finishOutputs(params);
-        if(!complete){
-          if(abortFinish||!await App.confirm("还有输出未确认同步","本机可能缺少最近的文件。继续关机后，可在下次开机时补传。取消则保持开机计费。","仍然关机",true))
+        if(complete!==true){
+          if(complete||!await App.confirm("还有输出未确认同步",(shortName(key)||"当前实例")+"\n本机可能缺少最近的文件。继续关机后，可在下次开机时补传。取消则保持开机计费。","仍然关机",true))
             throw Error("已取消关机，实例仍在计费");
         }
       }
       result=await request(op,params);
+      if(result?.files&&params.iid===iid()&&(params.group||el("group").value)===el("group").value)showFiles(result.files,params);
       // 刷新列表时保持用户当前选中的实例：后台的实例启动完成不抢焦点
       if(["open","deploy","release","snapshot"].includes(op)){
         const fresh=await request("refresh",{});
         if(fresh?.ok)render(fresh,op==="deploy"?fresh.current:(iid()||key),!!items.length&&op!=="deploy");
       }
       if(!result?.ok)throw Error(result?.error||"未收到云端响应");
+      // 等结果的时候切到了别的实例：这台的状态、插件、日志不能画到那台上面
+      if(key&&key!==iid()&&op!=="deploy"){result={...result};for(const k of ["meta","plugins","log"])delete result[k];}
       render(result,op==="refresh"?params.iid:(op==="deploy"?null:iid()||null));
       last=result.message||result.warning||"";
       const tag=key&&key!==iid()?shortName(key)+" · ":"";
@@ -1037,13 +1049,15 @@
   async function loadQueue(){
     try{const r=await App.api.cloud_request("queue_list",{});if(r?.ok){queue=new Map((r.items||[]).map(q=>[q.id,q]));paused=r.paused||[];queueWarn=r.warning||"";renderQueue();}}catch(e){}
   }
-  function queueEvent(list){
+  function queueEvent(e){
+    const list=e?.items;
+    if(e?.paused){paused=e.paused;queueWarn=e.warning||"";}
     for(const q of list||[]){
       const before=queue.get(q.id)?.status;queue.set(q.id,q);
       if(before&&before!==q.status&&["done","failed"].includes(q.status)){
         App.toast((q.status==="done"?"传输完成 · ":"传输失败 · ")+q.name+(q.status==="done"?(q.warning?"（"+q.warning+"）":""):"："+(q.error||"")),q.status==="done"&&!q.warning?"ok":"error",q.status==="done"?4000:8000);
         if(q.status==="done"&&q.iid===iid()){
-          if(["upload","catalog","website"].includes(q.kind)&&App.currentPage==="models")App.pages.models?.reloadAll?.();
+          if(["upload","catalog","website"].includes(q.kind)&&App.currentPage==="models")App.pages.models?.cloudChanged?.();
           if(["plugin","script"].includes(q.kind)&&App.currentPage==="extensions")App.pages.extensions?.onShow?.();
         }
       }
@@ -1063,7 +1077,8 @@
     if(el("queue-panel").hidden)return;
     if(!list.length){box.innerHTML='<div class="xq-empty">队列是空的。上传模型、插件或脚本时会排进这里。</div>';return;}
     const groups=new Map();
-    for(const q of list.sort((a,b)=>(a.added||0)-(b.added||0))){if(!groups.has(q.iid))groups.set(q.iid,[]);groups.get(q.iid).push(q);}
+    for(const q of list){   // 后端给的就是实际传输顺序，「置顶 / 上移」改的也是它
+      if(!groups.has(q.iid))groups.set(q.iid,[]);groups.get(q.iid).push(q);}
     const order={running:0,queued:1,failed:2,canceled:3,done:4};
     box.innerHTML=(queueWarn?`<div class="xq-warn">${esc(queueWarn)}</div>`:"")+[...groups].map(([id,rows])=>`<div class="xq-group"><div class="xq-head"><span>${esc(shortName(id))}</span><em>${pending(id).length?pending(id).length+" 项未完成":""}</em>${paused.includes(id)&&rows.some(q=>q.status==="queued")?`<button class="btn btn-xs" data-qact="resume" data-qid="${esc(id)}" title="断线或重启后队列会暂停，确认实例在运行后点继续">继续传输</button>`:""}</div>`+
       (paused.includes(id)&&rows.some(q=>q.status==="queued")?'<div class="xq-paused">已暂停：实例断线或启动器重启过，开机后点「继续传输」</div>':"")+
@@ -1088,21 +1103,24 @@
     if(kindOf(current())==="trainer")return fail("训练器不支持插件");
     const d=await App.api.choose_directory("选择本地插件文件夹","");
     if(!d?.path)return;
+    const to=opts();
     const name=d.path.split(/[\\/]/).pop();
     if(!await App.confirm("上传插件到 "+label(),name+"\n整个文件夹放进云端"+(kindOf(current())==="comfy"?" custom_nodes":" extensions")+"（不传 .git、缓存和虚拟环境），有 requirements.txt 会自动装依赖。同名插件会先备份。重启应用后生效。","加入队列"))return;
-    return enqueue("plugin",{...opts(),path:d.path});
+    return enqueue("plugin",{...to,path:d.path});
   }
   async function uploadScript(){
     if(!enabled||!current())return fail("请先在仙宫云模式选择目标实例");
     if(kindOf(current())==="trainer")return fail("训练器不支持脚本");
     const r=await App.api.choose_files(["Python 脚本 (*.py)"],true);
     if(!r?.paths?.length)return;
+    const to=opts();      // 确认框里写的是哪台，整批就都传到哪台，传的时候切走也不变
     if(!await App.confirm("上传脚本到 "+label(),r.paths.map(p=>p.split(/[\\/]/).pop()).join("、")+"\n放进云端"+(kindOf(current())==="comfy"?" custom_nodes（单文件节点）":" scripts 目录")+"。同名文件会先备份。重启应用后生效。","加入队列"))return;
     let last;
-    for(const path of r.paths)last=await enqueue("script",{...opts(),path});
+    for(const path of r.paths)last=await enqueue("script",{...to,path});
     return last;
   }
-  async function pull(rel,target,group=el("group").value){
+  async function pull(rel,target,group=el("group").value,from=iid()){
+    if(from!==iid())return fail("列表是另一台实例的，请重新查看文件");
     const original=iid();
     const d=await App.api.choose_directory("保存到本机","");
     if(!d?.path||original!==iid()||!enabled)return;
@@ -1112,7 +1130,8 @@
       else App.api.reveal_in_explorer(r.path);
     }
   }
-  function showFiles(files){
+  // from：这份列表是哪台实例、哪一类的，取回时要对得上
+  function showFiles(files,from){
     const list=el("files");list.replaceChildren();
     if(!files.length)list.textContent="未找到文件，请核对应用目录。";
     for(const [,rel,size] of files){
@@ -1121,7 +1140,7 @@
       const actions=[["取回",""]];
       if(/\.(png|jpe?g|webp|bmp)$/i.test(rel))actions.push(["反推","wd14"],["图片信息","meta"]);
       for(const [text,target] of actions){
-        const b=document.createElement("button");b.className="btn btn-xs";b.textContent=text;b.onclick=()=>pull(rel,target);row.append(b);
+        const b=document.createElement("button");b.className="btn btn-xs";b.textContent=text;b.onclick=()=>pull(rel,target,from.group||undefined,from.iid);row.append(b);
       }
       list.append(row);
     }
@@ -1196,7 +1215,7 @@
   }
   const bridge={enabled:()=>enabled,route,
     configTarget:()=>enabled&&online&&current()?{iid:iid(),kind:kindOf(current()),label:label()}:null,
-    configSupported:(ok,id,r)=>{supportCfg(ok);if(ok){cfgCmd[id]=r.cmd_args??"";}},
+    configSupported:(ok,id,r)=>{supportCfg(ok,r);if(ok){cfgCmd[id]=r.cmd_args??"";}},
     configSaved:(id,r)=>{
       if(!r||r.ok===false)return;
       if(r.cmd_args!=null)cfgCmd[id]=r.cmd_args;
@@ -1311,13 +1330,14 @@
     on("queue-close",()=>{el("queue-panel").hidden=true;});
     on("queue-clear",async()=>{await App.api.cloud_request("queue_clear",{}).catch(()=>null);loadQueue();});
     el("queue-list").addEventListener("click",e=>{const b=e.target.closest("[data-qact]");if(b)queueAction(b.dataset.qact,b.dataset.qid);});
-    App.on("cloud_queue","update",e=>queueEvent(e?.items));
+    App.on("cloud_queue","update",queueEvent);
     on("open",open);on("deploy",deploy);
     wireGpus("boot",()=>choose(true));
     const drawDeploy=()=>renderGpus("deploy",GPUS);
     wireGpus("deploy",drawDeploy);drawDeploy();
     on("cancel",()=>{
-      if(finishing){abortFinish=true;App.api.cloud_request("sync_stop",{iid:iid()});return;}
+      const job=finishing.get(iid());
+      if(job){job.abort=true;App.api.cloud_request("sync_stop",{iid:iid()});return;}
       App.api.cloud_request("cancel",{iid:iid()});
     });
     on("release",async()=>{

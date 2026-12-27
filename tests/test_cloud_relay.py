@@ -117,9 +117,24 @@ class RelayTests(unittest.TestCase):
         relay = self.patch(self.f, "_relay", side_effect=TimeoutError)
         for method in ("direct", "oss", "hf"):
             self.s.relay_method = method
-            self.f.upload(self.src, "input")
+            self.f.upload(self.big(), "LoRA")
         self.assertEqual([c.args[2] for c in relay.call_args_list], ["oss","hf"])
         self.assertEqual(direct.call_count, 3)      # 中转失败的两次也退回直传
+        # 说明里写着图片、训练集和小文件不走中转：手动选了中转也一样
+        small = self.tmp/"small.safetensors"
+        small.write_bytes(bytes(MIB))
+        for method in ("oss", "hf"):
+            self.s.relay_method = method
+            self.f.upload(self.src, "input")
+            self.f.upload(small, "LoRA")
+            self.f.upload(self.big(), "Checkpoint")
+        self.assertEqual(relay.call_count, 2)
+
+    def big(self):
+        src = self.tmp/"big.safetensors"
+        with src.open("wb") as stream:
+            stream.truncate(11*MIB)
+        return src
 
     def test_auto_without_relay_account_goes_direct(self):
         self.patch(self.f, "matched", return_value=[])
@@ -137,7 +152,7 @@ class RelayTests(unittest.TestCase):
         self.s.relay_method = "oss"
         self.patch(self.f, "_relay", side_effect=cr.CleanupError("OSS 清理失败"))
         with self.assertRaises(cr.CleanupError):
-            self.f.upload(self.src, "input")
+            self.f.upload(self.big(), "LoRA")
         direct.assert_not_called()
         self.s.execute = mock.Mock(side_effect=lambda *a: self.cancel_failure())
         self.s.bindings["xyz"] = dict(kind="comfy")

@@ -279,10 +279,11 @@ class OutputIndex:
         self.db.executescript(_SCHEMA)
 
     # ---------------------------------------------------------- 扫描 ----
-    def scan(self, sources, progress=None, cancelled=lambda: False, owned=None):
+    def scan(self, sources, progress=None, cancelled=lambda: False, owned=None, replaced=None):
         """
         sources: [(iid, [dir, ...])]
         owned: {文件路径: iid}，单独登记归属的文件（云端同步到本地实例目录里的图），优先于 sources
+        replaced: (iid, 路径, stat) → 这个文件已经不是当初登记的那份了，归属按 sources 算
         返回 {added, updated, missing, relinked}
         """
         with self.lock:
@@ -290,11 +291,11 @@ class OutputIndex:
                 return {"busy": True}
             self.scanning = True
         try:
-            return self._scan(sources, progress, cancelled, owned)
+            return self._scan(sources, progress, cancelled, owned, replaced)
         finally:
             self.scanning = False
 
-    def _scan(self, sources, progress, cancelled, owned=None):
+    def _scan(self, sources, progress, cancelled, owned=None, replaced=None):
         found = {}          # path -> (iid, size, mtime)
         for iid, dirs in sources:
             for d in dirs:
@@ -323,8 +324,10 @@ class OutputIndex:
                     st = os.stat(p)
                 except OSError:
                     continue
-                found[p] = (iid, st.st_size, st.st_mtime)
                 mine.add(p)
+                if p in found and replaced and replaced(iid, p, st):
+                    continue      # 同步来的那张删掉后，本机又出了一张同名的：算本机的
+                found[p] = (iid, st.st_size, st.st_mtime)
         with self.lock:
             rows = self.db.execute("SELECT id, path, size, mtime, missing, iid FROM outputs").fetchall()
             # 阵列图不收录：已索引的 grids 记录直接清掉（即使在收藏夹里也不留），

@@ -212,14 +212,14 @@ def probe(proxy, host, port=443, timeout=3.0, connect_timeout=None):
     return False, f"端口 {pp} 上的程序不是代理（CONNECT 返回 {code}，端口可能被别的程序占了）"
 
 
-def _scan():
+def _scan(fresh=False):
     """
-    (梯子端口 [(端口, 进程名)], 本机所有监听端口 set；查不了为 None)。查一次缓存 30 秒。
+    (梯子端口 [(端口, 进程名)], 本机所有监听端口 set；查不了为 None)。查一次缓存 30 秒，fresh=True 不看缓存。
     监听端口拿来先筛一遍候选：Windows 上连一个没开的本机端口要两秒才报拒绝，挨个试太慢。
     """
     global _scan_cache
     ts, ladders, listening = _scan_cache
-    if time.monotonic() - ts < 30:
+    if not fresh and time.monotonic() - ts < 30:
         return ladders, listening
     out, listening = [], None
     if os.name == "nt":

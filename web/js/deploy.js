@@ -420,6 +420,7 @@
       });
       App.on("deploy", "torch_done", (e) => {
         setRunning(false); prog.hide();
+        App.pages.settings?.torchChanged?.();      // 一个事件只能有一个监听，高级选项里的版本和按钮由这里通知
         if (e.ok) App.toast(e.text, "ok", 6000);
         else App.modal("更换 torch 没有完成", App.esc(e.text || ""), [{ id: "ok", label: "知道了", kind: "primary" }]);
       });

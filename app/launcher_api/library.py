@@ -137,16 +137,17 @@ def _api_library_set(self, path, enabled):
     if enabled:
         if not path:
             return {"ok": False, "error": "请先选择模型库文件夹"}
+        for _iid, name, c in _all_instance_cfgs(self):      # 先查再建：不能放的位置别留下一堆空文件夹
+            root = (c.get("webui_root") or "").strip()
+            if root and (api_deploy_comfy._same_path(path, root) or os.path.normcase(os.path.abspath(path)).startswith(
+                    os.path.normcase(os.path.abspath(root)).rstrip("\\/") + os.sep)):
+                return {"ok": False, "error": f"模型库不能放在实例「{name}」的目录里面，请选一个独立的文件夹"}
         try:
             os.makedirs(path, exist_ok=True)
             for c in ml.library_categories(path):
                 os.makedirs(c["path"], exist_ok=True)
         except OSError as e:
             return {"ok": False, "error": f"无法创建模型库目录: {e}"}
-        for _iid, name, c in _all_instance_cfgs(self):
-            root = (c.get("webui_root") or "").strip()
-            if root and (api_deploy_comfy._same_path(path, root) or os.path.abspath(path).startswith(os.path.abspath(root) + os.sep)):
-                return {"ok": False, "error": f"模型库不能放在实例「{name}」的目录里面，请选一个独立的文件夹"}
     old_path = (self.cfg.get("model_library_path") or "").strip()
     was_enabled = bool(self.cfg.get("model_library_enabled"))
     self.cfg["model_library_path"] = path

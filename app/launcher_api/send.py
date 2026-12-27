@@ -31,7 +31,7 @@ def _send_meta(self, src):
     src = src or {}
     frm = src.get("from")
     if frm == "meta":
-        m = getattr(self, "_meta_meta", None)
+        m = src.get("meta") or getattr(self, "_meta_meta", None)       # meta：云端发送时先记下的那张
         if m is None:
             raise ValueError("先在图片信息页打开一张图")
         return m
@@ -61,13 +61,15 @@ def _send_targets(self, kind):
 
 
 def _send_bases(self, iid, default_port):
-    """实例网址候选：运行中的地址（0.0.0.0 换成本机）→ 端口 → 配置的端口 → 默认端口"""
+    """实例网址候选：运行中的地址（0.0.0.0 换成本机）→ 端口 → 配置的端口 → 默认端口。
+    别的实例正占着的端口不算：这台卡住没回应时，会把别人当成它"""
     r = self._runner(iid)
+    taken = {str(x.port) for i, x in list(self._runners.items()) if i != iid and x.running()} - {str(r.port)}
     port = str((self.instance_cfg(iid) or {}).get("port") or "").strip()
     out = []
     if r.url:
         out.append(re.sub(r"//(0\.0\.0\.0|\[::\]|localhost)(?=[:/]|$)", "//127.0.0.1", r.url.split("?")[0]))
-    out += [f"http://127.0.0.1:{p}" for p in (r.port, port, default_port) if str(p or "").isdigit()]
+    out += [f"http://127.0.0.1:{p}" for p in (r.port, port, default_port) if str(p or "").isdigit() and str(p) not in taken]
     return [u.rstrip("/") for u in dict.fromkeys(out)]
 
 

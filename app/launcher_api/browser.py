@@ -180,7 +180,6 @@ def _run_task(self, task):
     if real:
         role = real
     if task.get("_target"):
-        import tempfile
         session = self._xgc
         req = task["_target"]
         if not session.api or session.api is not task["_identity"]:
@@ -192,7 +191,8 @@ def _run_task(self, task):
         def progress(done,total):
             task["downloaded"],task["total"]=done,total or task["total"]
             _push(self,task)
-        with tempfile.TemporaryDirectory(prefix="wwy-browser-") as tmp:
+        # 传输失败后要能在队列里点重试，所以文件留到传完或者清掉那条记录为止
+        with session.queue.stage() as tmp:
             path,ok=cd.download_file(signed,tmp,None,progress_cb=progress,cancel_flag=task["_cancel"].is_set)
             if ok is False or task["_cancel"].is_set() or session.api is not task["_identity"]:
                 raise cd.CivitaiError("已取消或校验失败")

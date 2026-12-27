@@ -13,6 +13,7 @@ import http.server
 import importlib.util
 import json
 import os
+import re
 import threading
 import time
 import unittest
@@ -467,6 +468,10 @@ class BridgeHoldTest(unittest.TestCase):
 
 
 class LabsTest(unittest.TestCase):
+    def test_free_waits_longer_than_the_extension(self):
+        spec = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "webui", "wwy_launcher_bridge", "scripts", "wwy_launcher_bridge.py"), encoding="utf-8").read()
+        self.assertGreater(vy.FREE_TIMEOUT[1], float(re.search(r"^FREE_WAIT = ([\d.]+)", spec, re.M).group(1)))
+
     def test_registry(self):
         keys = [f["key"] for f in lf.FEATURES]
         self.assertEqual(len(keys), len(set(keys)))

@@ -586,7 +586,7 @@ def _deploy_flow_comfy(self, target, use_portable):
 # torch 小版本 → 官方 torch 在 Linux 上锁定的 triton 小版本（PyPI 上 torch 的 requires_dist）。
 # 2.9 之前是 triton 3.(m-4)，之后不再一一对应（2.10 / 2.11 都是 3.6，2.12 / 2.13 都是 3.7），
 # 以前按公式算，torch 2.13 会去装不存在的 triton-windows 3.9。新 torch 出来后照官方依赖补一行。
-_TORCH_TRITON = {6: 2, 7: 3, 8: 4, 9: 5, 10: 6, 11: 6, 12: 7, 13: 7, 14: 8}
+_TORCH_TRITON = {6: 2, 7: 3, 8: 4, 9: 5, 10: 6, 11: 6, 12: 7, 13: 7, 14: 8, 15: 9, 16: 9}
 
 
 def _triton_spec_for_torch(torch_ver):

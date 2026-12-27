@@ -5,6 +5,7 @@
 """
 import os
 import shutil
+import tempfile
 import traceback
 
 import config_manager as cm
@@ -53,10 +54,6 @@ def _api_torch_action(self, iid, action):
     cfg, py = _env_of(self, iid)
     if cfg is None:
         return {"ok": False, "error": "没找到这个 ComfyUI 的 Python"}
-    for other, r in list(self._runners.items()):       # 几个实例可能共用一份 Python
-        if r.running() and _same_file(_env_of(self, other)[1] or ".", py):
-            name = (cm.find_instance(self.cfg, other) or {}).get("name", "")
-            return {"ok": False, "error": f"实例「{name}」正在运行，请先停止"}
     st = tu.status(cfg, py) or {}
     if st.get("state") != ("old" if action == "upgrade" else "upgraded"):
         return {"ok": False, "error": "torch 的状态已经变了，请重新打开这一页"}
@@ -69,6 +66,12 @@ def _api_torch_action(self, iid, action):
         self._deploy_cfg = cfg
         self._torchup_py = py
         self._deploy_info = {"action": "torch", "label": "torch", "target": root}
+    # 先占住再看有没有在跑的：这之后点启动会被 _launch_blocked 拦下，这之前已经在启动的下面看得到
+    for other, r in list(self._runners.items()):       # 几个实例可能共用一份 Python
+        if r.occupied() and _same_file(_env_of(self, other)[1] or ".", py):
+            self._deploy_running, self._torchup_py = False, ""
+            name = (cm.find_instance(self.cfg, other) or {}).get("name", "")
+            return {"ok": False, "error": f"实例「{name}」正在运行，请先停止"}
     self._emit("deploy", "state", running=True, **self._deploy_info)
     try:
         self._spawn(lambda: _torch_flow(self, iid, action, cfg, py, root), name="torch-upgrade")
@@ -113,6 +116,28 @@ def _need_space(path, gb, what):
     free = shutil.disk_usage(path).free / 1024 ** 3
     if free < gb:
         raise tu.UpgradeError(f"{what}所在的硬盘只剩 {free:.1f} GB，至少要留 {gb} GB")
+
+
+def _fill_deps(py, env, cfg, log):
+    """
+    新版 torch 缺的依赖只补没装过的，已经装着的一个都不动：
+    换回旧版时只搬得回 torch 三件套，动了别的包就回不到原来的样子了。
+    """
+    import torch_bootstrap as tb
+    lack, old, pins = tu.dep_state(py, env)
+    if old:
+        log(f"[torch] 这些包的版本和新版 torch 要求的不一样，先不动它们：{'、'.join(old)}\n")
+    if not lack:
+        return
+    log(f"[torch] 补装新版 torch 要的包：{'、'.join(lack)}\n")
+    fd, pin = tempfile.mkstemp(".txt", "wwy_torch_pins_")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write("\n".join(pins))
+        if not tb._pip_install_local(py, lack, cfg, log, ("-c", pin)):
+            raise tu.UpgradeError(f"新版 torch 要的包没装上：{'、'.join(lack)}")
+    finally:
+        os.remove(pin)
 
 
 def _upgrade(self, cfg, py, root, log):
@@ -171,8 +196,9 @@ def _upgrade(self, cfg, py, root, log):
     tu.move_out(sp, names, have["torch"], dict(specs)["torch"])
     try:
         log("[torch] 安装新版（要解压几个 GB，几分钟没有新日志是正常的）...\n")
-        if not tb._pip_install_local(py, paths, cfg, log):
+        if not tb._pip_install_local(py, paths, cfg, log, ("--no-deps",)):
             raise tu.UpgradeError("新版 torch 没装上")
+        _fill_deps(py, env, cfg, log)
         log("[torch] 用显卡试算一次 ...\n")
         good, tail = tu.check_torch(py, env)
         if not good:

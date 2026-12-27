@@ -15,6 +15,7 @@ import config_manager as cm  # noqa: E402
 import cuda_compat as cc  # noqa: E402
 import launch_tuning as lt  # noqa: E402
 import portable_env as pe  # noqa: E402
+import process_manager as pm  # noqa: E402
 import torch_bootstrap as tb  # noqa: E402
 import torch_upgrade as tu  # noqa: E402
 from launcher_api import torchup  # noqa: E402
@@ -57,6 +58,7 @@ class Base(unittest.TestCase):
         for name, ver, extra in (("torch", "2.11.0", "torchgen"), ("torchvision", "0.26.0", ""), ("torchaudio", "2.11.0", "")):
             for d in filter(None, (name, extra, f"{name}-{ver}+{tag}.dist-info")):
                 write(os.path.join(self.sp, d, "tag.txt"), tag)
+        write(os.path.join(self.sp, "torch", "__init__.py"))
 
     def tags(self):
         """site-packages 里 torch 一家现在是谁：{目录名: cu128 / cu130}"""
@@ -146,6 +148,27 @@ class MoveTest(Base):
         self.assertEqual(tu.revert(self.py), "2.11.0+cu128")
         self.assert_old()
 
+    def test_broken_backup_is_never_swapped_in(self):
+        """旧版删到一半（有文件被占用）留下的残缺目录：不能再给「换回旧版」，点了也不能动现在能用的新版"""
+        self.out()
+        self.put("cu130")
+        tu.finish(self.sp)
+        os.remove(os.path.join(self.bak, "torch", "__init__.py"))
+        self.assertNotEqual((tu.status(self.cfg, self.py) or {}).get("state"), "upgraded")
+        with self.assertRaisesRegex(tu.UpgradeError, "不完整"):
+            tu.revert(self.py)
+        self.assertEqual(set(self.tags().values()), {"cu130"})
+
+    def test_backup_in_use_stays_whole(self):
+        self.out()
+        self.put("cu130")
+        tu.finish(self.sp)
+        with mock.patch.object(tu.os, "rename", side_effect=PermissionError("被占用")):
+            self.assertFalse(tu.drop_backup(self.py))
+        self.assertEqual(tu.status(self.cfg, self.py)["state"], "upgraded")
+        self.assertTrue(tu.drop_backup(self.py))
+        self.assertFalse([n for n in os.listdir(os.path.dirname(self.bak)) if n.startswith(tu.BACKUP_NAME)])
+
     def test_upgraded_then_clean(self):
         self.out()
         self.put("cu130")
@@ -196,6 +219,60 @@ class MoveTest(Base):
             self.crash_at(lambda: tu.revert(self.py), n)
             tu.recover(self.py, lambda t: None)
             self.assert_old()
+
+    def upgraded(self):
+        self.out()
+        self.put("cu130")
+        tu.finish(self.sp)
+
+    def test_power_loss_while_reverting_a_finished_upgrade(self):
+        """换成功以后用户点「换回旧版」，途中断电：下次启动要接着搬完，不能当成已经换好了"""
+        n = 1
+        while True:
+            self.upgraded()
+            if not self.crash_at(lambda: tu.revert(self.py), n):
+                break
+            tu.recover(self.py, lambda t: None)
+            t = self.tags()
+            self.assertEqual((len(set(t.values())), len(t)), (1, 7), (n, t))      # 不会新旧混着、缺东西
+            if n > 1:           # 第 1 次改名是写记录，还没开始搬
+                self.assert_old()
+            else:
+                shutil.rmtree(self.bak, True)
+                for d in t:
+                    shutil.rmtree(os.path.join(self.sp, d))
+                self.put("cu128")
+            n += 1
+        self.assertGreater(n, 14)
+        self.assert_old()
+
+    def locked(self, name):
+        real = os.rename
+
+        def rename(a, b):
+            if os.path.basename(a) == name and "_junk" in b:
+                raise PermissionError("被占用")
+            real(a, b)
+        return mock.patch.object(os, "rename", rename)
+
+    def test_locked_while_reverting_keeps_the_new_one_usable(self):
+        """换回旧版时有文件被占用：新版原样留着，还能再点一次"""
+        self.upgraded()
+        with self.locked("torchvision"), mock.patch.object(tu.time, "sleep"):
+            self.assertRaises(tu.UpgradeError, tu.revert, self.py)
+        t = self.tags()
+        self.assertEqual((set(t.values()), len(t)), ({"cu130"}, 7))
+        self.assertEqual(tu.status(self.cfg, self.py)["state"], "upgraded")
+        tu.revert(self.py)
+        self.assert_old()
+
+    def test_failed_recovery_is_reported(self):
+        self.out()
+        self.put("cu130")
+        with self.locked("torch"), mock.patch.object(tu.time, "sleep"):
+            self.assertRaises(tu.UpgradeError, tu.recover, self.py, lambda t: None)
+        self.assertTrue(tu.recover(self.py, lambda t: None))
+        self.assert_old()
 
     def test_locked_files_put_everything_back(self):
         real = os.rename
@@ -298,13 +375,69 @@ class FlowTest(Base):
         with mock.patch.object(tb, "fetch_wheels", fetch):
             self.assertTrue(self.go()["ok"])
 
+    def test_only_missing_packages_are_installed(self):
+        """新版 torch 缺的包才补，而且把现有的包都钉住；已经装着的一个都不动"""
+        calls = []
+
+        def pip(py, items, cfg, log, extra=()):
+            pins = ""
+            if "-c" in extra:
+                with open(extra[1], encoding="utf-8") as f:
+                    pins = f.read()
+            calls.append((list(items), extra[0], pins))
+            if extra[0] == "--no-deps":
+                self.put("cu130")
+            return True
+        with mock.patch.object(tb, "_pip_install_local", pip), \
+                mock.patch.object(tu, "dep_state", lambda py, env: (["sympy>=1.13"], ["setuptools 90（要 <82）"], ["numpy==1.26"])):
+            self.assertTrue(self.go()["ok"])
+        self.assertEqual(calls, [(["torch", "torchvision", "torchaudio"], "--no-deps", ""),
+                                 (["sympy>=1.13"], "-c", "numpy==1.26")])
+
+    def test_missing_package_not_installed_goes_back(self):
+        def pip(py, items, cfg, log, extra=()):
+            if extra[0] != "--no-deps":
+                return False
+            self.put("cu130")
+            return True
+        with mock.patch.object(tb, "_pip_install_local", pip), \
+                mock.patch.object(tu, "dep_state", lambda py, env: (["sympy>=1.13"], [], [])):
+            e = self.go()
+        self.assertFalse(e["ok"])
+        self.assertIn("sympy", e["text"])
+        self.assert_old()
+
     def test_running_instance_and_launch_lock(self):
-        self.api._runners["cf"] = mock.Mock(running=lambda: True)
+        self.api._runners["cf"] = mock.Mock(occupied=lambda: True)
         self.assertIn("正在运行", torchup._api_torch_action(self.api, "cf", "upgrade")["error"])
+        self.assertFalse(self.api._deploy_running)
         self.api._runners.clear()
         self.assertEqual(torchup._launch_blocked(self.api, "cf"), "")
         self.api._deploy_running, self.api._torchup_py = True, self.py
-        self.assertIn("更换 torch", self.api.launch_start(self.root, iid="cf")["error"])
+        # 界面启动、报错诊断和 AI 接管的重启都走 InstanceRunner.start
+        with mock.patch.object(pm.InstanceRunner, "_spawn_comfy", side_effect=AssertionError("不该启动")):
+            self.assertIn("更换 torch", pm.InstanceRunner(self.api, "cf").start(self.root)["error"])
+
+    def test_starting_instance_counts_as_occupied(self):
+        r = pm.InstanceRunner(self.api, "cf")
+        self.assertFalse(r.occupied())
+        got = []
+        with r.start_lock:
+            t = threading.Thread(target=lambda: got.append(r.occupied()))
+            t.start()
+            t.join()
+        self.assertEqual(got, [True])
+
+    def test_does_not_start_when_recovery_fails(self):
+        r = pm.InstanceRunner(self.api, "cf")
+        self.api._instance_set_root = lambda *a: None
+        self.api._instance_launch_extras = lambda *a: None
+        with mock.patch.object(tu, "recover", side_effect=tu.UpgradeError("torch 正在被别的程序占用")), \
+                mock.patch.object(r, "_pick_port", lambda cfg: (8188, False)), \
+                mock.patch.object(r, "_spawn_comfy", side_effect=AssertionError("不该启动")):
+            res = r.start(self.root)
+        self.assertFalse(res["ok"])
+        self.assertIn("先不启动", res["error"])
 
     def test_launch_recovers_and_mentions_it(self):
         tu.move_out(self.sp, NAMES, "2.11.0+cu128", "2.11.0+cu130")

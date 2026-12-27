@@ -1313,6 +1313,8 @@ def _torch_compat_overrides(cfg, root_dir, notes=None):
     # 驱动带不动已装的 torch，或者已装的不是这次要的版本（比如之前装错的老版本）→ 重装
     reinstall = bool(ver and ((need and driver and need[0] > driver[0])
                               or (target_torch and f"{ver}+{itag}" != target_torch)))
+    if reinstall and cc.keep_installed(ver, itag, target_torch, dict(specs).get("torch", ""), driver):
+        return out, False
     target = "、".join(f"{n} {v}" for n, v in new_specs)
     if legacy:
         note(f"[启动器] 显卡（{gpu}）架构较老，新版 torch 已不支持，已自动改装老卡专用版本：{target}")

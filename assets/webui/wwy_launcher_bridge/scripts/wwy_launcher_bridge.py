@@ -27,6 +27,7 @@ POLL_WAIT = 25             # 秒：长轮询一次最多挂这么久
 
 _state = {"item": None, "ts": 0.0, "waiting": 0, "last_poll": 0.0}
 _acks = {}
+_tabs = {}                 # 正在等的网页 → 它最后一次被用到的时间：只给最后用过的那个
 
 
 def put(item, now=None):
@@ -186,17 +187,25 @@ def _on_app_started(_demo, app):
         return {"ok": True, "clients": n, "queued": n == 0, "version": VERSION}
 
     @app.get("/wwy_bridge/poll")
-    async def _poll():
+    async def _poll(request: Request):
+        me = object()
+        try:
+            _tabs[me] = float(request.query_params.get("t") or 0)
+        except ValueError:
+            _tabs[me] = 0.0
         _state["waiting"] += 1
         try:
             t0 = time.time()
             while time.time() - t0 < POLL_WAIT:
-                item = take()
+                if await request.is_disconnected():
+                    return {"ok": True, "item": None}      # 网页关了 / 换到别的标签页了：别把东西取走
+                item = take() if max(_tabs, key=_tabs.get) is me else None
                 if item:
                     return {"ok": True, "item": item}
                 await asyncio.sleep(0.25)
             return {"ok": True, "item": None}
         finally:
+            _tabs.pop(me, None)
             _state["waiting"] -= 1
             _state["last_poll"] = time.time()
 

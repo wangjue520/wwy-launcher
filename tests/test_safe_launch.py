@@ -300,6 +300,36 @@ time.sleep(3)
         self.assertNotIn("启动失败", self.text)
         self.assertEqual(cm.find_instance(self.api.cfg, "cf")["extra_args"], "--boom --preview-method auto")
 
+    def test_wrong_user_arg_does_not_block_auto_speedup(self):
+        with mock.patch.object(lt, "auto_args", lambda cfg, root: ["--enable-triton-backend"]):
+            self.launch(extra_args="--boom")
+        rec = cm.instance_cfg(self.api.cfg, "cf")["safe_launch"]
+        self.assertEqual((rec["block_auto"], rec["dropped"]), (False, "--boom"))
+        self.assertIn("填错的参数", self.text)
+
+    def test_stop_while_retrying_leaves_nothing_behind(self):
+        """正在准备重试时点停止 / 退出：不能再拉起一个没人管的进程"""
+        real, entered, started = self.pmgr.InstanceRunner._spawn_comfy, threading.Event(), []
+
+        def spawn(r, *a):
+            if r.retrying:
+                entered.set()
+                time.sleep(.6)
+            res = real(r, *a)
+            started.append((r.retrying, res.get("ok")))
+            return res
+        self.patch_spawn = mock.patch.object(self.pmgr.InstanceRunner, "_spawn_comfy", spawn)
+        self.patch_spawn.start()
+        self.addCleanup(self.patch_spawn.stop)
+        write(os.path.join(self.comfy, "main.py"), self.MAIN.format(mode="crash"))
+        self.api.instance_config_update("cf", {"extra_args": "--boom"})
+        r = self.pmgr.InstanceRunner(self.api, "cf")
+        self.assertTrue(r.start(self.comfy).get("ok"))
+        self.assertTrue(entered.wait(30))
+        r.stop()
+        self.assertFalse(r.running())
+        self.assertEqual([ok for again, ok in started if again], [False])
+
     def test_perf_switch_records_hint_then_clears(self):
         self.launch(comfy_fast=True)
         cfg = cm.instance_cfg(self.api.cfg, "cf")

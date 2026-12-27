@@ -77,7 +77,7 @@ def restart(session, iid, info, client, profile, meta, again, limit=420):
     rid = uuid.uuid4().hex
     session.report("重启 ComfyUI…")
     ct.remote(client, session.report, "relaunch", id=rid, kind="comfy", root=profile["root"], port=profile["port"],
-              old_port=meta.get("port") or 0, original=meta.get("command"), argv=cc.argv(profile),
+              old_port=meta.get("port") or 0, original=meta.get("command"), original_cwd=meta.get("cwd") or "", argv=cc.argv(profile),
               **{k: v for k, v in again.items() if k != "port"})
     began = time.monotonic()
     while True:
@@ -136,6 +136,8 @@ def by_jupyter(session, info, profile):
         cloud_ws.forget(iid)
         if row["loaded"] and not row["changed"] and cloud_ws.find(dict(info, app_port=row["port"])):
             return dict(row, ready=True)
+        if row["busy"] is None:
+            raise CloudError("桥接插件已装好。查不到这台 ComfyUI 有没有在跑图，没有重启它，确认没有任务后重启 ComfyUI，再点「打开」")
         if row["busy"]:
             raise CloudError("桥接插件已装好。这台 ComfyUI 正在跑图，没有重启它，跑完后再点「打开」")
         if not row["command"]:

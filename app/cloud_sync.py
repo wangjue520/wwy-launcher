@@ -74,7 +74,10 @@ class Watches:
 
     def manual(self, req):
         iid = req["iid"]
-        with self.gate(iid):
+        gate = self.gate(iid)
+        while not gate.acquire(timeout=.5):      # 后台同步可能正占着：等的时候也要能取消
+            self.s.check()
+        try:
             self.s.check()
             result = self.s.execute("sync_outputs", req)
             copied = result.get("copied", 0)
@@ -83,6 +86,8 @@ class Watches:
                 with self.s._lock:
                     self._state(iid, "idle", f"已同步 {copied} 个输出", copied)
             return result
+        finally:
+            gate.release()
 
     def _loop(self, task):
         iid = task.iid

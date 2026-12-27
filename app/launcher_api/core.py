@@ -29,7 +29,6 @@ from launcher_api import perf as api_perf
 from launcher_api import diag as api_diag
 from launcher_api import link as api_link
 from launcher_api import labs as api_labs
-from launcher_api import torchup as api_torchup
 from launcher_api.common import APP_DIR, DEPLOY_BRANCH_OPTIONS, _preview_reset_dir, SETTINGS_BRANCH_OPTIONS
 
 
@@ -135,6 +134,7 @@ class LauncherApi:
         self._ver_cancel = False
         self._ver_proc = None
         self._ver_checks = {}       # 源码目录 -> 最近一次检查更新的结果
+        self._ver_tags = {}         # 源码目录 -> 线上的完整标签列表（切换版本后也还用得上）
 
         # WD14
         self._wd14_model_dir = None
@@ -681,7 +681,7 @@ class LauncherApi:
             import browser_open
             via = browser_open.open_page(self, url)
         except Exception as e:
-            print(f"[浏览器] 按设置打开 {url} 失败（{type(e).__name__}: {e}），改用系统默认浏览器", flush=True)
+            print(f"[浏览器] 按设置打开网页失败（{type(e).__name__}），改用系统默认浏览器", flush=True)
             try:
                 via = "system" if webbrowser.open(url) else ""
             except Exception as e2:
@@ -863,9 +863,6 @@ class LauncherApi:
         return self._runner(iid).precheck(root)
 
     def launch_start(self, root, fix_overrides=False, kill_pid=0, iid=None, rebuild_venv=False):
-        why = api_torchup._launch_blocked(self, iid)
-        if why:
-            return {"ok": False, "error": why}
         r = self._runner(iid)
         r.remote_started = api_link._link_from_remote(self)
         return r.start(root, fix_overrides, kill_pid, rebuild_venv)

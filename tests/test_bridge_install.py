@@ -151,6 +151,9 @@ class FakeJupyter:
             text = head.decode("latin-1")
             line = text.split("\r\n")[0]
             fields = {k.lower(): v.strip() for k, _, v in (r.partition(":") for r in text.split("\r\n")[1:])}
+            left = int(fields.get("content-length") or 0)       # 请求体要读完：没读完就关，Windows 会让对方收到 10054
+            while left > 0:
+                left -= len(c.recv(left)) or left
             self.seen.append((line, fields.get("authorization", "")))
             if "upgrade" in fields:
                 return self.channel(c, fields)

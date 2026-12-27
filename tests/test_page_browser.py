@@ -6,6 +6,8 @@ import os as _os, sys as _sys
 _sys.path.insert(0, _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))), "app"))
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -34,11 +36,19 @@ class ModeTest(unittest.TestCase):
         self.assertEqual(bo.effective_mode({}), "system")
         self.assertFalse(bo.takes_over({}))
         self.assertEqual(bo.child_env({}), {})
+        # 关掉「启动成功后自动在浏览器打开」：WebUI 自己默认开着的那份也要压住
+        self.assertEqual(bo.child_env({"auto_open_browser_on_ready": False}), {"SD_WEBUI_RESTARTING": "1"})
+        self.assertEqual(bo.child_env({"auto_open_browser_on_ready": False, "autolaunch": True}), {})
 
     def test_custom_needs_an_existing_exe(self):
         cfg = {"page_browser": "custom", "page_browser_path": self.exe}
         self.assertEqual(bo.effective_mode(cfg), "custom")
-        self.assertEqual(bo.child_env(cfg), {"SD_WEBUI_RESTARTING": "1", "BROWSER": self.exe})
+        self.assertEqual(bo.child_env(cfg), {"SD_WEBUI_RESTARTING": "1", "BROWSER": f'"{self.exe}" %s &'})
+        # 插件里 webbrowser.open 不能等浏览器关掉才返回
+        out = subprocess.run([sys.executable, "-c", "import webbrowser as w; w.register_standard_browsers() if w._tryorder is None else 0; "
+                              "b = w.get(w._tryorder[0]); print(type(b).__name__); print(b.name)"],
+                             env=dict(os.environ, PYTHONIOENCODING="utf-8", **bo.child_env(cfg)), capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(out.stdout.splitlines(), ["BackgroundBrowser", self.exe], out.stderr)
         os.remove(self.exe)     # 浏览器被卸载了：退回系统默认，不能让页面打不开
         self.assertEqual(bo.effective_mode(cfg), "system")
         self.assertEqual(bo.child_env(cfg), {})
@@ -169,7 +179,7 @@ class LaunchArgsTest(unittest.TestCase):
     def test_env_overrides(self):
         cfg = self._cfg(webui_branch="neo2", page_browser="custom", page_browser_path=self.exe)
         env = cm.build_launch_env_overrides(cfg, self.root)
-        self.assertEqual((env.get("SD_WEBUI_RESTARTING"), env.get("BROWSER")), ("1", self.exe))
+        self.assertEqual((env.get("SD_WEBUI_RESTARTING"), env.get("BROWSER")), ("1", f'"{self.exe}" %s &'))
         env = cm.build_launch_env_overrides(self._cfg(webui_branch="neo2"), self.root)
         self.assertNotIn("SD_WEBUI_RESTARTING", env)
         self.assertNotIn("BROWSER", env)

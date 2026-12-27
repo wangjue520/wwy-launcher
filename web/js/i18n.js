@@ -271,6 +271,8 @@
       if (t == null) return;
     }
     var out = (/^\s/.test(d) ? " " : "") + t + (/\s$/.test(d) ? " " : "");
+    // 没写 value 的 <option>，值就是显示的文字：翻译前把原文固定成 value，不然程序按中文名找不到选中的那一项
+    if (pe && pe.tagName === "OPTION" && !pe.hasAttribute("value")) pe.setAttribute("value", pe.value);
     node.__i18nO = d;
     node.__i18nT = out;
     node.data = out;

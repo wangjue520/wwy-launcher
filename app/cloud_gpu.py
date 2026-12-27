@@ -1,4 +1,6 @@
 """开机 / 部署时选显卡和排队等库存。会产生计费，所以只有平台明确说没库存才重试。"""
+import time
+
 from cloud_transport import CloudError
 
 
@@ -44,17 +46,25 @@ def wait_stock(session, gpus, wait, minutes, submit, ready, idle):
     names = gpu_names(gpus) or "所选显卡"
     rounds = None if wait and not minutes else 1 + (minutes * 2 if wait else 0)
     count = 0
+    # 查询本身也花时间，电脑还可能睡过去：到点以后绝不能再提交，那是要计费的
+    until = time.monotonic() + minutes*60 + 5 if wait and minutes else None
+
+    def late():
+        return count and until is not None and time.monotonic() > until
+
     while True:
-        if not count or ready():
+        if not count or not late() and ready():
             for gpu in gpus:
                 session.check()
+                if late():
+                    break
                 try:
                     return submit(gpu)
                 except CloudError as exc:
                     if not no_stock(exc):
                         raise
         count += 1
-        if rounds is not None and count >= rounds:
+        if rounds is not None and count >= rounds or late():
             if wait:
                 raise NotStarted(f"排队 {minutes} 分钟，{names} 暂无库存，{idle}")
             raise NotStarted(f"{names} 暂无库存，{idle}。可以勾选「自动排队等卡」，或多选几种显卡")

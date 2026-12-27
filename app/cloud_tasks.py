@@ -1,8 +1,13 @@
 """云端前台任务及同一实例的发送排队。"""
 from collections import deque
+from contextlib import suppress
 from dataclasses import dataclass, field
 import threading
 import time
+
+import cloud_relay as cr
+import cloud_transport as ct
+from cloud_transport import CloudError
 
 
 @dataclass
@@ -49,3 +54,94 @@ class SendQueue:
             if not line:
                 del self.pending[iid]
             self.cv.notify_all()
+
+
+class TaskContext:
+    """会话里「当前这个线程在替哪个任务干活」的那部分：取消、进度、用完关连接。Session 继承它"""
+
+    @staticmethod
+    def background_task(op, iid, observer=None):
+        return Task(op, iid, observer=observer)
+
+    def close_task(self, task):
+        with self._lock:
+            clients = list(task.workers)
+            active = task.active
+            shared = task.shared
+            task.active = None
+            task.shared = False
+            if active is not None and not shared:
+                clients.append(active)
+        if active is not None and shared and task.cancel.is_set() and not ct.alive(active):
+            self.links.forget(task.iid, active)
+        for client in clients:
+            with suppress(Exception):
+                client.close()
+
+    def run_background(self, task, op, req):
+        token = self._context.set(task)
+        channels = ct.tracker.set(self.track_worker)
+        try:
+            self.check()
+            result = self.execute(op, req)
+            self.check()
+            return result
+        except Exception as exc:
+            offline = False
+            if task.op == "queue" and task.active is not None and not isinstance(exc, (cr.CleanupError, ct.TransferBusy)):
+                with suppress(Exception):
+                    transport = task.active.get_transport()
+                    offline = not transport or not transport.is_active()
+            self.close_task(task)
+            if offline:
+                raise CloudError("SSH 连接已断开") from None
+            raise
+        finally:
+            if task.op != "watch":
+                self.close_task(task)
+            ct.tracker.reset(channels)
+            self._context.reset(token)
+
+    @property
+    def cancel(self):
+        return self._context.get().cancel
+
+    @property
+    def active(self):
+        return self._context.get().active
+
+    @active.setter
+    def active(self, client):
+        with self._lock:
+            task = self._context.get()
+            if client is None or not task.cancel.is_set():
+                task.active = client
+                task.shared = False
+                return
+        client.close()
+        self.check()
+
+    @property
+    def live_state(self):
+        return self._context.get().live_state
+
+    @live_state.setter
+    def live_state(self, value):
+        with self._lock:
+            self._context.get().live_state = value
+
+    def report(self, message):
+        task = self._context.get()
+        self.check()
+        with self._lock:
+            tag = task.iid[-5:] or task.op
+            task.status = f"[{tag}] {message}" if tag else message
+            # Cached calls can complete in the same Windows clock tick.
+            self._report_sequence += 1
+            task.updated = self._report_sequence
+        if task.observer:
+            task.observer(task.status)
+
+    def check(self):
+        if self.cancel.is_set():
+            raise CloudError("已停止等待。云端任务可能继续，实例不会自动关机。")

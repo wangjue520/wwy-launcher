@@ -44,7 +44,8 @@ def _api_ver_info(self, iid=None):
     if not repo or not os.path.isdir(repo):
         return {"ok": True, "target": info, "has_root": False}
     git_exe = api_plugins._git_for(cfg, info["root"])
-    local = vm.local_info(git_exe, repo, _ver_env(cfg, info)) if git_exe else \
+    local = vm.local_info(git_exe, repo, _ver_env(cfg, info),
+                          known_tags=self._ver_tags.get(os.path.normcase(repo), ())) if git_exe else \
         {"is_git": bool(vm.git_dir_of(repo)), "error": "没有可用的 git"}
     local["label"] = vm.version_label(local)
     if info["kind"] == "comfyui":
@@ -110,6 +111,7 @@ def _ver_check_body(self, cfg, info, git_exe, log):
     if chk.get("ok"):
         chk["checked"] = time.strftime("%Y-%m-%d %H:%M")
         self._ver_checks[os.path.normcase(info["repo"])] = chk
+        self._ver_tags[os.path.normcase(info["repo"])] = chk.get("tags") or []
         b = chk.get("behind")
         log("[版本] 已经是最新版\n" if b == 0 else
             "[版本] 有新版本（最近提交没拉下来，落后多少暂时算不出）\n" if chk.get("partial") else

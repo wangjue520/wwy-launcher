@@ -1224,6 +1224,7 @@ _SECRET_RES = [
     re.compile(r"\bhf_[A-Za-z0-9]{20,}"), re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}"),
     re.compile(r"(?i)((?:api[_-]?key|token|authorization|password|usertoken)[\"']?\s*[:=]\s*[\"']?)([^\s\"',}]{6,})"),
     re.compile(r"(?i)(Bearer\s+)([A-Za-z0-9._-]{12,})"),
+    re.compile(r"(?i)(\b[a-z][a-z0-9+.-]*://)([^\s/@\"']+:[^\s/@\"']*)(?=@)"),      # 网址里的 用户名:密码@
 ]
 
 

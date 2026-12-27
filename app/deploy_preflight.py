@@ -94,8 +94,9 @@ def clock_skew_seconds():
     return None
 
 
-def precheck_issues(target):
+def precheck_issues(target, name="Forge"):
     """
+    name：提示里怎么称呼要装的东西（Forge / ComfyUI）。
     返回预检问题列表：[{"level": "error"/"warn", "id": ..., "text": ...}]
     与 webview_api._api_deploy_precheck 的 issues 结构一致。
     """
@@ -106,12 +107,12 @@ def precheck_issues(target):
         if free < _DISK_ERROR_GB:
             issues.append({
                 "level": "error", "id": "disk_space",
-                "text": f"目标盘剩余空间只有 {free:.1f} GB。Forge 本体 + 依赖约需 10 GB，"
+                "text": f"目标盘剩余空间只有 {free:.1f} GB。{name} 本体 + 依赖约需 10 GB，"
                         f"再加大模型建议至少 25 GB。请清理磁盘或换一个盘。"})
         elif free < _DISK_WARN_GB:
             issues.append({
                 "level": "warn", "id": "disk_space",
-                "text": f"目标盘剩余空间 {free:.1f} GB，勉强够装 Forge 本体，"
+                "text": f"目标盘剩余空间 {free:.1f} GB，勉强够装 {name} 本体，"
                         f"但放不下几个大模型（每个 2~7 GB）。建议预留 25 GB 以上。"})
 
     temp_free = _free_gb(tempfile.gettempdir())
@@ -126,13 +127,13 @@ def precheck_issues(target):
             "level": "warn", "id": "onedrive",
             "text": "安装目录在 OneDrive 同步目录里。OneDrive 会把文件变成云端占位符、"
                     "锁文件、把几 GB 的依赖往云上同步，部署和运行都会出怪问题。"
-                    "强烈建议换到本地普通目录（例如 D:\\forge）。"})
+                    f"强烈建议换到本地普通目录（例如 D:\\{name}）。"})
 
     gpu = detect_nvidia()
     if gpu is None:
         issues.append({
             "level": "warn", "id": "no_nvidia",
-            "text": "没有检测到 NVIDIA 显卡（或没装驱动）。Forge 将只能用 CPU 出图，"
+            "text": f"没有检测到 NVIDIA 显卡（或没装驱动）。{name} 将只能用 CPU 出图，"
                     "速度非常慢（每张图几分钟到几十分钟）。如果你有 N 卡，"
                     "请先到 NVIDIA 官网安装显卡驱动。"})
     elif gpu[1]:

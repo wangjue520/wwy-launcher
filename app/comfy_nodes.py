@@ -562,6 +562,12 @@ def fix_rgthree_compat(comfy_dir, log=lambda m: None):
                 return False      # ComfyUI 还有这个函数，补丁能正常打
     except OSError:
         return False
+    try:
+        with open(os.path.join(rg, "__init__.py"), "r", encoding="utf-8", errors="replace") as f:
+            if "recursive_output_delete_if_changed" not in f.read():
+                return False      # 新版 rgthree 自己去掉了这个补丁，还会删掉这个开关：写了也白写，每次启动都要提示一遍
+    except OSError:
+        return False
     cfg_path = os.path.join(rg, "rgthree_config.json")
     data = {}
     if os.path.exists(cfg_path):

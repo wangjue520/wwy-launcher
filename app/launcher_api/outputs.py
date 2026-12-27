@@ -140,29 +140,11 @@ def _api_outputs_source_remove(self, iid, trash=False):
     return {"ok": True, **(_trash_synced(self, iid) if trash and cloud else {"deleted": 0, "failed": [], "kept": 0})}
 
 
-def _synced_marks(folder):
-    """自动同步留下的记录：{规范化路径: (大小, 时间)}"""
-    out = {}
-    try:
-        with os.scandir(os.path.join(folder, ".synced")) as it:
-            for e in it:
-                if e.name.endswith(".json"):
-                    try:
-                        with open(e.path, encoding="utf-8") as f:
-                            d = json.load(f)
-                        out[os.path.normcase(d["path"])] = (int(d["size"]), float(d["mtime"]))
-                    except (OSError, ValueError, KeyError, TypeError):
-                        pass        # 旧版本的记录里没写这些
-    except OSError:
-        pass
-    return out
-
-
 def _trash_synced(self, iid):
     """
     把一台云端实例同步到本机的文件放进回收站。
-    同步文件夹可以选成本机 WebUI 的输出目录：那里的文件要和同步记录对得上（大小、时间都没变）才动，
-    同名但后来换成了本机自己出的图就留着。
+    文件要和同步记录对得上（大小、时间都没变）才动：用户自己放进同步文件夹的、改过的，
+    还有同名但后来换成了本机自己出的图，都留着。
     """
     idx = _outidx(self)
     home = os.path.join(APP_DIR, "launcher_data", "cloud", "outputs", iid[4:])
@@ -172,17 +154,15 @@ def _trash_synced(self, iid):
         now = idx.detail(r["id"])
         if not now or now["path"] != path or now["iid"] != iid:
             continue            # 这期间被重新认领到别处了
-        if not dg._under(path, home):
-            marks = _synced_marks(home) if marks is None else marks
-            try:
-                st = os.stat(path)
-            except OSError:
-                idx.remove(r["id"])
-                continue
-            size, mtime = marks.get(os.path.normcase(path), (None, 0))
-            if size != st.st_size or abs(mtime - st.st_mtime) > 2:
-                res["kept"] += 1
-                continue
+        marks = cloud_folders.marks(home) if marks is None else marks
+        try:
+            st = os.stat(path)
+        except OSError:
+            idx.remove(r["id"])
+            continue
+        if not cloud_folders.same_file(marks.get(os.path.normcase(path)), st):
+            res["kept"] += 1
+            continue
         if os.path.exists(path) and not ml.send_to_trash(path):
             res["failed"].append(r["name"])
             continue
@@ -334,6 +314,18 @@ def _api_outputs_to_library(self, oid):
     return {"ok": True, "path": target, "text": f"已放进{label}：{os.path.basename(target)}"}
 
 
+def _replaced_check():
+    """扫描时用：这个文件有同步记录，但内容已经不是同步来的那份了"""
+    tables = {}
+
+    def check(iid, path, st):
+        if iid not in tables:
+            tables[iid] = cloud_folders.marks(os.path.join(APP_DIR, "launcher_data", "cloud", "outputs", iid[4:]))
+        rows = tables[iid].get(os.path.normcase(path))
+        return bool(rows) and not cloud_folders.same_file(rows, st)
+    return check
+
+
 def _api_outputs_scan(self):
     idx = _outidx(self)
     def work():
@@ -341,7 +333,8 @@ def _api_outputs_scan(self):
             while True:
                 res = idx.scan(_output_sources(self),
                                progress=lambda p: self._emit("outputs", "scan_progress", **p),
-                               owned=cloud_folders.owned(os.path.join(APP_DIR, "launcher_data", "cloud")))
+                               owned=cloud_folders.owned(os.path.join(APP_DIR, "launcher_data", "cloud")),
+                               replaced=_replaced_check())
                 self._emit("outputs", "scan_done", count=idx.count(), **res)
                 with _SCAN_LOCK:
                     if not self._out_scan_pending:

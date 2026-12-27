@@ -288,6 +288,18 @@ class CloudTest(unittest.TestCase):
             self.assertEqual(delay.call_count,2)
             self.api.call.assert_called_once_with("instance/shutdown_release_gpu",{"id":"iid"})
 
+    def test_refused_shutdown_keeps_transfers_and_sync(self):
+        """关机请求没发成：实例还在计费，传输不能被标成「实例已关机」"""
+        self.api.call.side_effect = ct.CloudError("网络超时")
+        with mock.patch.object(self.s.queue,"cancel") as cancel, mock.patch.object(self.s.sync,"stop") as stop:
+            self.assertFalse(self.s.request("release",dict(self.args))["ok"])
+            cancel.assert_not_called()
+            stop.assert_not_called()
+            self.api.call.side_effect = None
+            self.assertTrue(self.s.request("release",dict(self.args))["ok"])
+            cancel.assert_called_once_with("iid")
+            stop.assert_called_once_with("iid")
+
     def test_shutdown_timeout_does_not_repeat(self):
         with mock.patch.object(self.s,"wait"):
             result = self.s.request("release",dict(self.args, wait_shutdown=True))
@@ -556,6 +568,10 @@ class CloudTest(unittest.TestCase):
             self.assertEqual(res["changed"],[path.name])
             self.assertEqual(path.with_suffix(".py.before-wwy-ai").read_text(),original)
             self.assertFalse(worker.adapt_ai(str(self.tmp),kind)["changed"])
+            # 插件更新过（注入没了、旧备份还在）：照样能重新接上，备份换成新版的原件
+            path.write_text(original+"# v2\n")
+            self.assertEqual(worker.adapt_ai(str(self.tmp),kind)["changed"],[path.name])
+            self.assertEqual(path.with_suffix(".py.before-wwy-ai").read_text(),original+"# v2\n")
             scope={}
             exec(path.read_text(encoding="utf8"),scope)
             if kind=="webui":

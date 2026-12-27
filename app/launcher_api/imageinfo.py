@@ -525,6 +525,7 @@ def _api_proxy_set(self, enabled, url):
             # 走不走代理，GitHub 能不能直连、该不该用镜像的结论都会变，下次联网重新探测
             self.cfg["mirror_detected"] = ""
             self.cfg["github_mirror_detected"] = ""
+            pm.clear_auto()
         pm.apply(self.cfg)
         try:
             cm.save_config(self.cfg)

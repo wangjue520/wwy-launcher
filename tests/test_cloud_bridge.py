@@ -237,6 +237,11 @@ class RestartTests(Case):
         self.assertEqual(self.state(), {"id": "r1", "state": "ready", "restored": True})
         self.assertEqual(self.launch.call_args[0][0]["command"], ["main.py"])
 
+    def test_restore_uses_the_original_folder(self):
+        self.patch(cw, probe=lambda port, kind: self.launch.call_count == 2)
+        cw._restart(dict(self.req, original=["ComfyUI/main.py"], original_cwd="/root"))
+        self.assertEqual(self.launch.call_args[0][0]["cwd"], "/root")
+
     def test_stop_refused_starts_nothing(self):
         self.stop.side_effect = ValueError("端口仍被占用")
         cw._restart(self.req)
