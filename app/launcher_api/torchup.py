@@ -140,6 +140,25 @@ def _fill_deps(py, env, cfg, log):
         os.remove(pin)
 
 
+def _fetch_xformers(bases, torch_v, have, pytag, log, cancelled, stop):
+    """下载配新版 torch 的 xformers，返回 wheel 路径；挨个源试，都没有就抛 UpgradeError（这时环境还没动）"""
+    import cuda_compat as cc
+    import portable_env as pe
+    import torch_bootstrap as tb
+    for base in bases:
+        cancelled()
+        ver = tu.pick_xformers(torch_v, have, cc._index_versions(base, "xformers", "", pytag) or set())
+        if not ver:
+            continue
+        try:
+            log(f"[torch] xformers 跟着换成配套的版本：{have} → {ver}\n")
+            return tb.fetch_wheels(base, [("xformers", ver)], pytag, log, None, stop)[0]
+        except (pe.PortableEnvError, OSError) as e:
+            cancelled()
+            log(f"[torch] 这个源没下成（{e}），换下一个\n")
+    raise tu.UpgradeError(f"没下载到配 torch {torch_v} 的 xformers，只换 torch 的话它就不能用了。原来的 torch 没有动")
+
+
 def _upgrade(self, cfg, py, root, log):
     import cuda_compat as cc
     import portable_env as pe
@@ -190,9 +209,14 @@ def _upgrade(self, cfg, py, root, log):
     log("[torch] 检查和 torch 绑定的包 ...\n")
     bound = tu.bound_ok(py, sp, env)
     cancelled()
+    names, xf = [n for n, _ in specs], tu.xformers_version(sp)
+    if xf and "xformers" in bound:            # 本来就坏着的不管它
+        paths = paths + [_fetch_xformers(tb.index_bases(cfg, tu.TAG), dict(specs)["torch"].split("+")[0], xf, pytag,
+                                         log, cancelled, self._deploy_cancel.is_set)]
+        names.append("xformers")
+        cancelled()
 
     # 3. 旧的挪开、装新的、检查；从这里起不接受取消，出了任何问题都搬回去
-    names = [n for n, _ in specs]
     tu.move_out(sp, names, have["torch"], dict(specs)["torch"])
     try:
         log("[torch] 安装新版（要解压几个 GB，几分钟没有新日志是正常的）...\n")

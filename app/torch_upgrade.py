@@ -9,6 +9,7 @@ ComfyUI 环境里的 torch：CUDA 12 版换成 CUDA 13 版，换完不满意还�
   - 能不变版本号就不变（2.11.0+cu128 → 2.11.0+cu130），插件基本感觉不到；
   - 新版先下好，再动环境；
   - 旧版整个挪到 <Python 目录>/.launcher_torch_old 里（同一块盘上改名，瞬间完成），不删；
+  - 装着 xformers 的话一起换成配套的版本，换回时也一起搬回；
   - 装完真的用显卡算一次，原来能用的、跟着 torch 编译的包也再导入一遍，有一样不行就搬回旧版；
   - 换到一半断电 / 被关掉：info.json 里 done 还是 false，下次启动实例前自动搬回去。
 
@@ -34,6 +35,10 @@ FAMILY = {
     "torchvision": ("torchvision", "torchvision.libs", "torchvision-*.dist-info"),
     "torchaudio": ("torchaudio", "torio", "torchaudio.libs", "torchaudio-*.dist-info"),
 }
+
+# 跟着 torch 一起换、一起搬回的。xformers 按 CUDA 版本编译，cu128 版在 cu130 的 torch 下缺 DLL，
+# 但同一个索引里有 cu130 版，换成它就行
+PACKS = dict(FAMILY, xformers=("xformers", "xformers-*.dist-info"))
 
 # 装的时候就跟某一版 torch 绑定的包：换之前能导入的，换之后也得能导入
 BOUND = {
@@ -186,12 +191,33 @@ def pick(have, avail):
     return [(n, f"{v}+{TAG}") for n, v in out]
 
 
+def xformers_version(sp):
+    """site-packages 里 xformers 的版本号；没装返回空串"""
+    for d in glob.glob(os.path.join(glob.escape(sp), "xformers-*.dist-info")):
+        return os.path.basename(d)[len("xformers-"):-len(".dist-info")]
+    return ""
+
+
+def pick_xformers(torch_v, have, avail):
+    """
+    配 torch_v（'2.11.0'）的 xformers 版本，没有返回空串。每版 xformers 写死了要哪版 torch：
+    0.0.33 要 2.9.0，0.0.33.post2 要 2.9.1，0.0.34 要 2.10.0，0.0.35 起 2.10 以上都行。
+    """
+    exact = {"2.9.0": "0.0.33", "2.9.1": "0.0.33.post2"}.get(torch_v)
+    if exact:
+        return exact if exact in avail else ""
+    if cc._vkey(torch_v)[:2] < (2, 10):
+        return ""
+    fit = [v for v in avail if cc._vkey(v) >= (0, 0, 35) or (v == "0.0.34" and torch_v == "2.10.0")]
+    return have if have in fit else min(fit, key=cc._vkey, default="")
+
+
 # ------------------------------------------------------------ 挪开 / 搬回 ----
 
 def _entries(sp, names):
     out = []
     for name in names:
-        for pat in FAMILY[name]:
+        for pat in PACKS[name]:
             out += glob.glob(os.path.join(glob.escape(sp), pat))
     return out
 
@@ -254,7 +280,7 @@ def restore_dir(sp, bak, info):
         # 先记成「没换完」再动：已经换成功的（done=True）换回途中断电，下次启动才知道要接着搬
         _write_info(bak, dict(info, done=False))
         try:
-            for p in _entries(sp, [n for n in info.get("names") or [] if n in FAMILY]):
+            for p in _entries(sp, [n for n in info.get("names") or [] if n in PACKS]):
                 _move(p, os.path.join(junk, os.path.basename(p)))
         except OSError:
             # 有文件被占用：已经挪开的放回去，还是换之前的样子（放不回去就保持「没换完」，下次启动接着搬）

@@ -70,7 +70,7 @@ class WheelNamesTest(unittest.TestCase):
 
     def test_which_wheels_fit(self):
         pat = re.compile(cc.wheel_py_re("cp313") + "$")
-        for tag in ("cp313-cp313", "py3-none", "py2.py3-none", "cp312-abi3", "cp313-abi3"):
+        for tag in ("cp313-cp313", "py3-none", "py2.py3-none", "py39-none", "cp312-abi3", "cp313-abi3"):
             self.assertTrue(pat.match(tag), tag)
         for tag in ("cp313-cp313t", "cp312-cp312", "cp314-abi3", "cp314-cp314", "py2-none"):
             self.assertFalse(pat.match(tag), tag)

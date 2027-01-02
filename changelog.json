@@ -1,6 +1,18 @@
 {
   "entries": [
     {
+      "version": "4.1.010",
+      "count": 254,
+      "date": "2027-01-02",
+      "title": "修复装了 xformers 就升级不了 torch",
+      "items": [
+        "修复：ComfyUI 里装了 xformers 时，torch 一键升级会失败并退回旧版；现在 xformers 会一起换成配套的版本",
+        "点「换回旧版」时，xformers 也一起换回原来的版本",
+        "下载不到配套的 xformers 时，在改动环境之前就停下并说明原因",
+        "原来就坏着的 xformers 不会再挡住升级"
+      ]
+    },
+    {
       "version": "4.1.009",
       "count": 253,
       "date": "2026-12-27",

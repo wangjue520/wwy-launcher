@@ -150,20 +150,21 @@ def _save_cache(data):
 def wheel_py_re(pytag):
     """
     文件名里「Python 标签-ABI 标签」那一段的正则：pytag（cp313 等）的环境装得了的都算。
-    除了 cp313-cp313，还有通用包：py3-none（torchvision 从 0.29.2+cu134 起就是这样发的）、cp312-abi3。
+    除了 cp313-cp313，还有通用包：py3-none（torchvision 从 0.29.2+cu134 起就是这样发的）、py39-none（xformers 0.0.35）、cp312-abi3。
     以前只认 cp313 开头的，新的 torchvision 明明在索引里却判成「没有」，整个预下载作废。
     不含无 GIL 版（cp313t），普通 Python 装不了。
     """
     m = re.match(r"^cp3(\d+)$", pytag or "")
     if not m:
         return re.escape(pytag or "")
-    lower = "|".join(f"cp3{i}" for i in range(2, int(m.group(1)) + 1))
-    return rf"(?:{pytag}-{pytag}m?|(?:py2\.)?py3-none|(?:{lower})-abi3)"
+    minors = "|".join(str(i) for i in range(2, int(m.group(1)) + 1))
+    return rf"(?:{pytag}-{pytag}m?|(?:py2\.)?py3(?:{minors})?-none|cp3(?:{minors})-abi3)"
 
 
 def _index_versions(index_base, name, tag, pytag=None):
     """索引页里 {name} 在该 tag 下有 Windows wheel 的版本号集合（不含 +tag）；失败返回 None。
-    给了 pytag 就只算该 Python 版本能装的（cp313 的环境装不了只有 cp312 的 wheel）"""
+    给了 pytag 就只算该 Python 版本能装的（cp313 的环境装不了只有 cp312 的 wheel）。
+    tag 给空串：文件名里不带 +tag 的包（xformers），是哪个 CUDA 版只看索引地址"""
     import requests
     try:
         r = requests.get(f"{index_base}/{name}/", timeout=20)
@@ -172,7 +173,8 @@ def _index_versions(index_base, name, tag, pytag=None):
         return None
     vers = set()
     py = wheel_py_re(pytag) + "-" if pytag else "[^\"#]*"
-    pat = re.compile(rf"{re.escape(name)}-([0-9][0-9a-z.]*)(?:\+|%2B){re.escape(tag)}-{py}win_amd64\.whl",
+    local = rf"(?:\+|%2B){re.escape(tag)}" if tag else ""
+    pat = re.compile(rf"{re.escape(name)}-([0-9][0-9a-z.]*){local}-{py}win_amd64\.whl",
                      re.IGNORECASE)
     for m in pat.finditer(r.text):
         vers.add(m.group(1))
