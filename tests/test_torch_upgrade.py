@@ -23,7 +23,7 @@ from test_diagnose import fake_api, make_cfg  # noqa: E402
 
 GPU = [{"name": "NVIDIA GeForce RTX 4070", "sm": 8.9}]
 AVAIL = {"torch": {"2.9.0", "2.9.1", "2.11.0", "2.12.0"}, "torchvision": {"0.24.0", "0.24.1", "0.26.0", "0.27.0"},
-         "torchaudio": {"2.9.0", "2.9.1", "2.11.0"}}
+         "torchaudio": {"2.9.0", "2.9.1", "2.11.0"}, "xformers": {"0.0.33", "0.0.33.post2", "0.0.34", "0.0.35"}}
 
 
 def write(path, text=""):
@@ -357,6 +357,60 @@ class FlowTest(Base):
         self.assertIn("sageattention", e["text"])
         self.assertNotIn("xformers", e["text"])
         self.assert_old()
+
+    def with_xformers(self, ver="0.0.34"):
+        for d in ("xformers", f"xformers-{ver}.dist-info"):
+            write(os.path.join(self.sp, d, "tag.txt"), "cu128")
+
+    def put_all(self, py, paths, *a):
+        self.put("cu130")
+        if "xformers" in paths:
+            for d in ("xformers", "xformers-0.0.35.dist-info"):
+                write(os.path.join(self.sp, d, "tag.txt"), "cu130")
+        return True
+
+    def test_xformers_goes_along_and_comes_back(self):
+        self.with_xformers()
+        with mock.patch.object(tb, "_pip_install_local", self.put_all):
+            e = self.go()
+        self.assertTrue(e["ok"], e)
+        self.assertEqual(set(self.tags().values()), {"cu130"})
+        self.assertNotIn("xformers-0.0.34.dist-info", self.tags())
+        self.assertTrue(self.go("revert")["ok"])
+        t = self.tags()
+        self.assertEqual((set(t.values()), len(t)), ({"cu128"}, 9), t)
+        self.assertIn("xformers-0.0.34.dist-info", t)
+
+    def test_xformers_still_broken_puts_both_back(self):
+        self.with_xformers()
+        self.bound = [["xformers"], []]
+        with mock.patch.object(tb, "_pip_install_local", self.put_all):
+            e = self.go()
+        self.assertFalse(e["ok"])
+        t = self.tags()
+        self.assertEqual((set(t.values()), len(t)), ({"cu128"}, 9), t)
+
+    def test_no_matching_xformers_stops_before_touching_anything(self):
+        self.with_xformers()
+        with mock.patch.dict(AVAIL, xformers=set()), mock.patch.object(tu, "move_out") as out:
+            e = self.go()
+        self.assertFalse(e["ok"])
+        self.assertIn("xformers", e["text"])
+        out.assert_not_called()
+
+    def test_xformers_already_broken_is_left_alone(self):
+        self.with_xformers()
+        self.bound = [[], []]
+        with mock.patch.object(tb, "_pip_install_local", self.put_all):
+            self.assertTrue(self.go()["ok"])
+        self.assertEqual(self.tags()["xformers"], "cu128")
+
+    def test_pick_xformers(self):
+        a = AVAIL["xformers"]
+        for torch_v, have, want in (("2.9.0", "0.0.32", "0.0.33"), ("2.9.1", "0.0.33.post2", "0.0.33.post2"),
+                                    ("2.10.0", "0.0.34", "0.0.34"), ("2.11.0", "0.0.34", "0.0.35"),
+                                    ("2.11.0", "0.0.35", "0.0.35"), ("2.8.0", "0.0.32", "")):
+            self.assertEqual(tu.pick_xformers(torch_v, have, a), want, torch_v)
 
     def test_cancel_before_touching_anything(self):
         def fetch(*a, **k):
